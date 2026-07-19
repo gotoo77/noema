@@ -1,0 +1,550 @@
+from __future__ import annotations
+
+import argparse
+import html
+from dataclasses import replace
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Lock, Thread
+from urllib.parse import parse_qs
+
+from noema.lifecycle.events import ModelEvent, ModelEventKind
+from noema.lifecycle.manager import ModelManager
+from noema.lifecycle.models import (
+    ModelDescriptor,
+    ModelOperation,
+    ModelOperationStatus,
+    ModelProgress,
+    ProviderDescriptor,
+    ProviderStatus,
+)
+from noema.models import CapabilityState
+from noema.providers import OllamaModelProvider
+
+
+class ModelManagerWebApp:
+    def __init__(self, manager: ModelManager) -> None:
+        self.manager = manager
+        self.last_operation: ModelOperation | None = None
+        self._lock = Lock()
+
+    def index(self) -> str:
+        with self._lock:
+            last_operation = self.last_operation
+        return render_index(self.manager, last_operation=last_operation)
+
+    def install(self, provider_id: str, model_id: str) -> None:
+        if model_id.strip():
+            self._start_operation(provider_id, model_id.strip(), "install")
+
+    def remove(self, provider_id: str, model_id: str) -> None:
+        if model_id.strip():
+            self._start_operation(provider_id, model_id.strip(), "remove")
+
+    def _start_operation(self, provider_id: str, model_id: str, action: str) -> None:
+        with self._lock:
+            if self.last_operation is not None and _operation_is_active(self.last_operation):
+                return
+            self.last_operation = _starting_operation(provider_id, model_id, action)
+        thread = Thread(
+            target=self._run_operation,
+            args=(provider_id, model_id, action),
+            daemon=True,
+        )
+        thread.start()
+
+    def _run_operation(self, provider_id: str, model_id: str, action: str) -> None:
+        def on_event(event: ModelEvent) -> None:
+            self._apply_event(provider_id, model_id, action, event)
+
+        if action == "install":
+            operation = self.manager.install_model(provider_id, model_id, on_event=on_event)
+        else:
+            operation = self.manager.remove_model(provider_id, model_id, on_event=on_event)
+        with self._lock:
+            self.last_operation = operation
+
+    def _apply_event(
+        self,
+        provider_id: str,
+        model_id: str,
+        action: str,
+        event: ModelEvent,
+    ) -> None:
+        with self._lock:
+            current = self.last_operation or _starting_operation(provider_id, model_id, action)
+            if event.kind is ModelEventKind.PROGRESS_UPDATED and event.progress is not None:
+                self.last_operation = replace(
+                    current,
+                    status=ModelOperationStatus.RUNNING,
+                    progress=event.progress,
+                    error=None,
+                    ended_at=None,
+                )
+            elif event.operation is not None and event.kind in {
+                ModelEventKind.OPERATION_COMPLETED,
+                ModelEventKind.OPERATION_FAILED,
+            }:
+                self.last_operation = event.operation
+
+
+def render_index(
+    manager: ModelManager,
+    *,
+    last_operation: ModelOperation | None = None,
+) -> str:
+    providers = manager.providers()
+    operation_active = last_operation is not None and _operation_is_active(last_operation)
+    body = [
+        "<!doctype html>",
+        "<html lang='en'>",
+        "<head>",
+        "<meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>",
+        *(_active_operation_refresh_meta(operation_active)),
+        "<title>Noema Resource Manager</title>",
+        "<style>",
+        _CSS,
+        "</style>",
+        "</head>",
+        "<body>",
+        "<main>",
+        "<header>",
+        "<p class='eyebrow'>Resources</p>",
+        "<h1>Noema Resource Manager</h1>",
+        "<nav aria-label='Resource views'><strong>Models</strong></nav>",
+        "</header>",
+    ]
+    if last_operation is not None:
+        body.append(_operation_html(last_operation))
+    if not providers:
+        body.append("<section><h2>Providers</h2><p>No model provider registered.</p></section>")
+    for provider in providers:
+        body.append(_provider_html(manager, provider, operation_active=operation_active))
+    body.extend(["</main>", "</body>", "</html>"])
+    return "\n".join(body)
+
+
+def _active_operation_refresh_meta(operation_active: bool) -> list[str]:
+    if not operation_active:
+        return []
+    return ["<meta http-equiv='refresh' content='1'>"]
+
+
+def serve(app: ModelManagerWebApp, *, host: str, port: int) -> None:
+    handler = _handler_for(app)
+    server = HTTPServer((host, port), handler)
+    print(f"Noema Resource Manager: http://{host}:{port}")
+    server.serve_forever()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the local Noema resource manager GUI.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--ollama-host", default="http://127.0.0.1:11434")
+    args = parser.parse_args(argv)
+
+    manager = ModelManager([OllamaModelProvider(host=args.ollama_host)])
+    serve(ModelManagerWebApp(manager), host=args.host, port=args.port)
+    return 0
+
+
+def _handler_for(app: ModelManagerWebApp) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/":
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            self._send_html(app.index())
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = parse_qs(self.rfile.read(length).decode("utf-8"))
+            provider_id = _form_value(data, "provider_id")
+            model_id = _form_value(data, "model_id")
+            if self.path == "/install":
+                app.install(provider_id, model_id)
+            elif self.path == "/remove":
+                app.remove(provider_id, model_id)
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", "/")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send_html(self, content: str) -> None:
+            encoded = content.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    return Handler
+
+
+def _provider_html(
+    manager: ModelManager,
+    provider: ProviderDescriptor,
+    *,
+    operation_active: bool,
+) -> str:
+    status = manager.provider_status(provider.id)
+    try:
+        models = manager.list_installed(provider.id)
+        error = None
+    except Exception as exc:
+        models = []
+        error = f"{provider.name} inventory failed: {exc}"
+    parts = [
+        "<section>",
+        f"<h2>{html.escape(provider.name)}</h2>",
+        f"<p>{html.escape(provider.kind)}"
+        + (f" · {html.escape(provider.location)}" if provider.location else "")
+        + "</p>",
+        _status_html(status),
+        _capabilities_html(provider),
+        _install_panel(manager, provider, operation_active=operation_active),
+    ]
+    if error:
+        parts.append(f"<p class='error'>{html.escape(error)}</p>")
+    parts.append("<h3>Installed Models</h3>")
+    if models:
+        parts.append("<div class='models'>")
+        parts.extend(
+            _model_html(provider, model, operation_active=operation_active) for model in models
+        )
+        parts.append("</div>")
+    else:
+        parts.append("<p>No installed models reported.</p>")
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def _status_html(status: ProviderStatus) -> str:
+    facts = [
+        _fact("Status", status.state.value),
+        _fact("Message", status.message),
+        _fact("Models", str(status.model_count) if status.model_count is not None else None),
+        _fact("Storage", _format_bytes(status.storage_bytes)),
+    ]
+    lines = ["<dl class='status'>", "".join(fact for fact in facts if fact), "</dl>"]
+    if status.error is not None:
+        lines.append(f"<p class='error'>{html.escape(status.error.user_message)}</p>")
+    return "\n".join(lines)
+
+
+def _model_html(
+    provider: ProviderDescriptor,
+    model: ModelDescriptor,
+    *,
+    operation_active: bool,
+) -> str:
+    facts = [
+        _fact("State", model.state.value),
+        _fact("Family", model.family),
+        _fact("Parameters", model.parameter_size),
+        _fact("Quantization", model.quantization),
+        _fact("Context", str(model.context_window) if model.context_window else None),
+        _fact("Size", _format_bytes(model.size_bytes)),
+    ]
+    return "\n".join(
+        [
+            "<article>",
+            f"<h4>{html.escape(model.name)}</h4>",
+            "<dl>",
+            "".join(fact for fact in facts if fact),
+            "</dl>",
+            "<form method='post' action='/remove'>",
+            f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
+            f"<input type='hidden' name='model_id' value='{html.escape(model.id)}'>",
+            f"<button type='submit'{_disabled_attr(operation_active)}>Uninstall</button>",
+            "</form>",
+            "</article>",
+        ]
+    )
+
+
+def _starting_operation(provider_id: str, model_id: str, action: str) -> ModelOperation:
+    return ModelOperation(
+        provider_id=provider_id,
+        model_id=model_id,
+        action=action,
+        status=ModelOperationStatus.RUNNING,
+        progress=ModelProgress("Connecting to provider..."),
+    )
+
+
+def _operation_html(operation: ModelOperation) -> str:
+    css_class = _operation_css_class(operation)
+    title = _operation_title(operation)
+    status = _operation_status_label(operation)
+    lines = [
+        f"<aside class='{css_class}'>",
+        "<div class='operation-main'>",
+        f"<strong>{html.escape(title)}</strong>",
+        f"<code>{html.escape(operation.model_id)}</code>",
+        "</div>",
+    ]
+    if status is not None:
+        lines.append(f"<span class='operation-status'>{html.escape(status)}</span>")
+    if _operation_is_active(operation) and operation.progress is not None:
+        progress = _progress_label(operation)
+        lines.append(f"<p>{html.escape(progress)}</p>")
+    if operation.error is not None:
+        lines.append(f"<p>{html.escape(operation.error.user_message)}</p>")
+    lines.append("</aside>")
+    return "\n".join(lines)
+
+
+def _operation_is_active(operation: ModelOperation) -> bool:
+    return operation.status in {
+        ModelOperationStatus.PENDING,
+        ModelOperationStatus.RUNNING,
+    }
+
+
+def _operation_css_class(operation: ModelOperation) -> str:
+    if operation.status is ModelOperationStatus.SUCCEEDED:
+        return "ok"
+    if _operation_is_active(operation):
+        return "pending"
+    return "error"
+
+
+def _operation_title(operation: ModelOperation) -> str:
+    if operation.action == "install":
+        if operation.metadata.get("result") == "already_installed":
+            return "Model already installed"
+        if operation.status is ModelOperationStatus.SUCCEEDED:
+            return "Model installed"
+        if operation.status is ModelOperationStatus.FAILED:
+            return "Install failed"
+        return "Installing model"
+    if operation.action == "remove":
+        if operation.status is ModelOperationStatus.SUCCEEDED:
+            return "Model uninstalled"
+        if operation.status is ModelOperationStatus.FAILED:
+            return "Uninstall failed"
+        return "Uninstalling model"
+    return operation.action.replace("_", " ").title()
+
+
+def _operation_status_label(operation: ModelOperation) -> str | None:
+    if operation.status is ModelOperationStatus.SUCCEEDED:
+        return None
+    labels = {
+        ModelOperationStatus.PENDING: "Pending",
+        ModelOperationStatus.RUNNING: "Working",
+        ModelOperationStatus.FAILED: "Failed",
+        ModelOperationStatus.CANCELLED: "Cancelled",
+    }
+    return labels[operation.status]
+
+
+def _progress_label(operation: ModelOperation) -> str:
+    if operation.progress is None:
+        return ""
+    parts = [operation.progress.message]
+    percent = operation.progress.percent
+    if percent is not None:
+        parts.append(f"{percent:.0f}%")
+    quantities = _progress_quantities(operation)
+    if quantities is not None:
+        parts.append(quantities)
+    return " · ".join(parts)
+
+
+def _progress_quantities(operation: ModelOperation) -> str | None:
+    if operation.progress is None:
+        return None
+    completed = _format_bytes(operation.progress.completed_bytes)
+    total = _format_bytes(operation.progress.total_bytes)
+    if completed is None or total is None:
+        return None
+    return f"{completed} / {total}"
+
+
+def _install_panel(
+    manager: ModelManager,
+    provider: ProviderDescriptor,
+    *,
+    operation_active: bool,
+) -> str:
+    catalog_state = provider.capabilities.state("remote_catalog")
+    available_models = (
+        _available_models(manager, provider) if catalog_state is CapabilityState.SUPPORTED else []
+    )
+    form = _install_form(provider, available_models, operation_active=operation_active)
+    if catalog_state is CapabilityState.SUPPORTED:
+        return form + _available_models_html(available_models)
+    if catalog_state is CapabilityState.UNSUPPORTED:
+        return form + (
+            "<p class='hint'>Remote catalog unavailable for this provider. "
+            "Enter an Ollama model identifier manually.</p>"
+        )
+    return form + (
+        "<p class='hint'>Remote catalog availability is unknown for this provider. "
+        "Enter a model identifier manually.</p>"
+    )
+
+
+def _available_models(manager: ModelManager, provider: ProviderDescriptor) -> list[ModelDescriptor]:
+    try:
+        return manager.list_available(provider.id)
+    except Exception:
+        return []
+
+
+def _install_form(
+    provider: ProviderDescriptor,
+    available_models: list[ModelDescriptor],
+    *,
+    operation_active: bool,
+) -> str:
+    list_attribute = (
+        f" list='available-models-{html.escape(provider.id)}'" if available_models else ""
+    )
+    parts = [
+        "<form method='post' action='/install' class='install'>",
+        f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
+        "<label>Install model</label>",
+        f"<input name='model_id'{list_attribute} "
+        f"placeholder='{html.escape(_install_placeholder(available_models))}' autocomplete='off'>",
+        f"<button type='submit'{_disabled_attr(operation_active)}>Install</button>",
+    ]
+    if available_models:
+        parts.append(f"<datalist id='available-models-{html.escape(provider.id)}'>")
+        parts.extend(
+            f"<option value='{html.escape(model.id)}'>{html.escape(model.name)}</option>"
+            for model in available_models
+        )
+        parts.append("</datalist>")
+    parts.append("</form>")
+    return "\n".join(parts)
+
+
+def _disabled_attr(disabled: bool) -> str:
+    return " disabled" if disabled else ""
+
+
+def _install_placeholder(available_models: list[ModelDescriptor]) -> str:
+    return "Search model..." if available_models else "qwen3:4b"
+
+
+def _available_models_html(available_models: list[ModelDescriptor]) -> str:
+    if not available_models:
+        return "<p class='hint'>No available models reported by this provider.</p>"
+    items = "".join(
+        f"<li><strong>{html.escape(model.name)}</strong><code>{html.escape(model.id)}</code></li>"
+        for model in available_models
+    )
+    return f"<div class='catalog'><h3>Available Models</h3><ul>{items}</ul></div>"
+
+
+def _capabilities_html(provider: ProviderDescriptor) -> str:
+    if not provider.capabilities.states:
+        return ""
+    items = [
+        f"<li><span>{html.escape(name)}</span><strong>{html.escape(state.value)}</strong></li>"
+        for name, state in sorted(provider.capabilities.states.items())
+    ]
+    return "<ul class='caps'>" + "".join(items) + "</ul>"
+
+
+def _fact(label: str, value: str | None) -> str:
+    if not value:
+        return ""
+    return f"<dt>{html.escape(label)}</dt><dd>{html.escape(value)}</dd>"
+
+
+def _format_bytes(value: int | None) -> str | None:
+    if value is None:
+        return None
+    units = ["B", "KB", "MB", "GB", "TB"]
+    size = float(value)
+    unit = units[0]
+    for unit in units:
+        if size < 1024 or unit == units[-1]:
+            break
+        size /= 1024
+    return f"{size:.1f} {unit}"
+
+
+def _form_value(data: dict[str, list[str]], key: str) -> str:
+    values = data.get(key, [""])
+    return values[0] if values else ""
+
+
+_CSS = """
+:root { color-scheme: light dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+body { margin: 0; background: #111; color: #eee; }
+main { max-width: 980px; margin: 0 auto; padding: 32px 20px; }
+header { margin-bottom: 24px; }
+h1, h2, h3, h4 { margin: 0 0 12px; }
+.eyebrow { margin: 0 0 4px; color: #aaa; }
+nav { display: flex; gap: 8px; margin-top: 12px; }
+nav strong { border-bottom: 2px solid #eee; padding-bottom: 4px; }
+section { border-top: 1px solid #333; padding: 24px 0; }
+.models { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+article, aside { border: 1px solid #333; border-radius: 8px; padding: 16px; background: #181818; }
+aside {
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+aside.ok { border-color: #2f7d46; }
+aside.error { border-color: #9b3535; }
+aside.pending { border-color: #8a7430; }
+aside p { margin: 0; }
+.operation-main { display: flex; flex-direction: column; gap: 4px; }
+.operation-main code { color: #ddd; }
+.operation-status { font-weight: 700; }
+.error { color: #ff9a9a; }
+.hint { color: #aaa; margin-top: -8px; }
+.catalog h3 { margin-top: 16px; }
+.catalog ul { display: grid; gap: 8px; padding: 0; list-style: none; }
+.catalog li { display: flex; flex-direction: column; gap: 2px; }
+.catalog code { color: #aaa; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+dt { color: #aaa; }
+dd { margin: 0; }
+.caps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+.caps li {
+  border: 1px solid #333;
+  border-radius: 999px;
+  padding: 4px 10px;
+  display: flex;
+  gap: 8px;
+}
+form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.install { margin: 18px 0; }
+label { display: block; color: #aaa; }
+input {
+  min-width: 240px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #444;
+  background: #111;
+  color: #eee;
+}
+button {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid #555;
+  background: #eee;
+  color: #111;
+  cursor: pointer;
+}
+"""
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

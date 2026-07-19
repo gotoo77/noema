@@ -1,0 +1,178 @@
+{
+  "$schema": "https://raw.githubusercontent.com/gotoo77/devmenu/main/schema/devmenu.schema.json",
+  "project": {
+    "name": "noema",
+    "type": "python",
+    "lang": "fr",
+    "icon": "🧠"
+  },
+  "menus": {
+    "main": {
+      "title": "Menu principal",
+      "items": [
+        {
+          "label": "Utiliser",
+          "icon": "🚀",
+          "key": "u",
+          "submenu": "run"
+        },
+        {
+          "label": "Verifier",
+          "icon": "✅",
+          "key": "v",
+          "submenu": "check"
+        },
+        {
+          "label": "Publier",
+          "icon": "📦",
+          "key": "p",
+          "submenu": "build"
+        },
+        {
+          "label": "Git",
+          "icon": "🌿",
+          "key": "g",
+          "submenu": "auto:git"
+        },
+        {
+          "label": "Infos",
+          "icon": "ℹ️",
+          "key": "n",
+          "action": "info"
+        },
+        {
+          "label": "Quitter",
+          "icon": "🚪",
+          "key": "x",
+          "action": "exit"
+        }
+      ]
+    },
+    "run": {
+      "title": "Utiliser",
+      "items": [
+        {
+          "label": "Installer le projet",
+          "icon": "📦",
+          "key": "i",
+          "argv": ["uv", "sync", "--extra", "dev"],
+          "desc": "Synchronise la venv avec uv"
+        },
+        {
+          "label": "Exemple simple",
+          "icon": "💬",
+          "key": "e",
+          "argv": ["uv", "run", "python", "examples/simple_chat.py"]
+        },
+        {
+          "label": "Model Manager GUI",
+          "icon": "🧠",
+          "key": "m",
+          "argv": ["uv", "run", "noema-models"]
+        },
+        {
+          "label": "Lister API publique",
+          "icon": "🔎",
+          "key": "a",
+          "argv": [
+            "uv",
+            "run",
+            "python",
+            "-c",
+            "import noema; print('\\n'.join(noema.__all__))"
+          ]
+        },
+        {
+          "label": "Retour",
+          "icon": "↩️",
+          "key": "x",
+          "action": "exit"
+        }
+      ]
+    },
+    "check": {
+      "title": "Verifier",
+      "items": [
+        {
+          "label": "Tests rapides",
+          "icon": "🧪",
+          "key": "t",
+          "argv": ["uv", "run", "pytest"]
+        },
+        {
+          "label": "Couverture stricte",
+          "icon": "📊",
+          "key": "c",
+          "argv": ["uv", "run", "pytest", "--cov=noema", "--cov-report=term-missing"]
+        },
+        {
+          "label": "Lint Ruff",
+          "icon": "🔍",
+          "key": "r",
+          "argv": ["uv", "run", "ruff", "check", "."]
+        },
+        {
+          "label": "Format verifier",
+          "icon": "🧾",
+          "key": "f",
+          "argv": ["uv", "run", "ruff", "format", "--check", "."]
+        },
+        {
+          "label": "Format appliquer",
+          "icon": "✨",
+          "key": "a",
+          "argv": ["uv", "run", "ruff", "format", "."]
+        },
+        {
+          "label": "Types Mypy",
+          "icon": "🔠",
+          "key": "m",
+          "argv": ["uv", "run", "mypy"]
+        },
+        {
+          "label": "Qualite rapide",
+          "icon": "✅",
+          "key": "q",
+          "commands": [
+            ["uv", "run", "ruff", "format", "--check", "."],
+            ["uv", "run", "ruff", "check", "."],
+            ["uv", "run", "mypy"],
+            ["uv", "run", "pytest"]
+          ]
+        },
+        {
+          "label": "Retour",
+          "icon": "↩️",
+          "key": "x",
+          "action": "exit"
+        }
+      ]
+    },
+    "build": {
+      "title": "Publier",
+      "items": [
+        {
+          "label": "Construire wheel",
+          "icon": "🔨",
+          "key": "b",
+          "commands": [
+            ["rm", "-rf", "dist", "build"],
+            ["uv", "build"]
+          ]
+        },
+        {
+          "label": "Inspecter wheel",
+          "icon": "🛞",
+          "key": "w",
+          "argv": ["bash", "-lc", "uv run python -m zipfile -l dist/*.whl"]
+        },
+        {
+          "label": "Retour",
+          "icon": "↩️",
+          "key": "x",
+          "action": "exit"
+        }
+      ]
+    }
+  }
+}
