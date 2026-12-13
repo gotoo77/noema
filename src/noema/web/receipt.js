@@ -20,7 +20,7 @@ function object(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function name(value) {
+function modelName(value) {
     return typeof value === "string" && value.trim() && value.length <= 256 ? value : null;
 }
 
@@ -43,10 +43,11 @@ function projectReceipt(raw) {
         throw new Error("Format de reçu non pris en charge.");
     }
     const r = raw.request;
-    const requested = name(r.requested_model);
+    const requested = modelName(r.requested_model);
     const started = time(r.started_at);
     const ended = time(r.ended_at);
-    if (r.source !== "/api/generate" || !Object.hasOwn(STATUS, r.status) ||
+    if (r.source !== "/api/generate" || typeof r.status !== "string" ||
+        !Object.hasOwn(STATUS, r.status) ||
         !requested || !started || !ended || Date.parse(ended) < Date.parse(started)) {
         throw new Error("Reçu invalide.");
     }
@@ -58,7 +59,7 @@ function projectReceipt(raw) {
         source: "/api/generate",
         status: r.status,
         requested_model: requested,
-        reported_model: name(r.reported_model),
+        reported_model: modelName(r.reported_model),
         started_at: started,
         ended_at: ended,
         client_duration_s: number(r.client_duration_s),
@@ -72,7 +73,7 @@ function projectReceipt(raw) {
     if (complete && request.reported_model && object(a)) {
         const checked = time(a.checked_at);
         if (a.source === "/api/ps" && checked && Date.parse(checked) >= Date.parse(ended) &&
-            Object.hasOwn(AFTER, a.status) &&
+            typeof a.status === "string" && Object.hasOwn(AFTER, a.status) &&
             (a.status !== "observed" || a.model === request.reported_model)) {
             after = {
                 source: "/api/ps",
