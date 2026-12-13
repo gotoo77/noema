@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
+from noema.lifecycle.diagnostics import DiagnosticReporter, DiagnosticSnapshot
 from noema.lifecycle.models import (
     ModelDescriptor,
     ModelError,
@@ -53,6 +54,12 @@ class ModelManager:
             return self._providers[provider_id]
         except KeyError as exc:
             raise ValueError(f"Unknown model provider: {provider_id}") from exc
+
+    def diagnostic_snapshot(self, provider_id: str) -> DiagnosticSnapshot | None:
+        provider = self.provider(provider_id)
+        if isinstance(provider, DiagnosticReporter):
+            return provider.diagnostic_snapshot()
+        return None
 
     def list_installed(self, provider_id: str) -> list[ModelDescriptor]:
         provider = self.provider(provider_id)
