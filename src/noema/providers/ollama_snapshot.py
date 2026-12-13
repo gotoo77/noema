@@ -8,8 +8,9 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from noema.lifecycle.diagnostics import CurrentSnapshot, Diagnosis, HistoricalReport
 from noema.providers.ollama_diagnostics import diagnose_igpu_exclusion
 
 _LIMIT = 1024 * 1024
@@ -37,7 +38,7 @@ def _optional_size(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def collect_current(*, port: int = 11434) -> dict[str, object]:
+def collect_current(*, port: int = 11434) -> CurrentSnapshot:
     """Independent timestamped observations; unavailable is not empty."""
     current: dict[str, object] = {}
     for key, path in (("version", "/api/version"), ("loaded_models", "/api/ps")):
@@ -74,7 +75,7 @@ def collect_current(*, port: int = 11434) -> dict[str, object]:
             "value": value,
             "status": "observed" if value is not None else "unavailable",
         }
-    return current
+    return cast(CurrentSnapshot, current)
 
 
 def _read(path: Path) -> str:
@@ -85,7 +86,7 @@ def _read(path: Path) -> str:
     return data.decode("utf-8-sig")
 
 
-def historical_diagnosis(history: object, log_excerpt: str) -> dict[str, object]:
+def historical_diagnosis(history: object, log_excerpt: str) -> HistoricalReport:
     """Explicitly attested historical CPU observation, never inferred from live state."""
     if not isinstance(history, dict) or history.get("placement") != "100% CPU":
         raise ValueError("historical CPU-only observation required")
@@ -108,8 +109,27 @@ def historical_diagnosis(history: object, log_excerpt: str) -> dict[str, object]
         diagnostic["observed_at"] = result.observed_at.isoformat()
     return {
         "observation": {**values, "placement": "100% CPU", "source": "manual"},
-        "diagnosis": diagnostic,
+        "diagnosis": cast(Diagnosis, diagnostic),
     }
+
+
+def load_history(history: Path | None, log: Path | None) -> HistoricalReport | None:
+    """Read only explicitly selected local files, once per invocation."""
+    if history is None:
+        if log is not None:
+            raise ValueError("--log requires --history")
+        return None
+    excerpt = ""
+    log_status = "not_provided"
+    if log is not None:
+        try:
+            excerpt = _read(log)
+            log_status = "provided"
+        except (OSError, ValueError):
+            log_status = "unavailable"
+    historical = historical_diagnosis(json.loads(_read(history)), excerpt)
+    historical["log_status"] = log_status
+    return historical
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,23 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history", type=Path, help="Explicit historical observation JSON")
     parser.add_argument("--log", type=Path, help="Selected UTF-8 Ollama startup excerpt")
     args = parser.parse_args(argv)
-    if args.log is not None and args.history is None:
-        parser.error("--log requires --history")
-    historical = None
-    if args.history is not None:
-        excerpt = ""
-        log_status = "not_provided"
-        if args.log is not None:
-            try:
-                excerpt = _read(args.log)
-                log_status = "provided"
-            except (OSError, ValueError):
-                log_status = "unavailable"
-        try:
-            historical = historical_diagnosis(json.loads(_read(args.history)), excerpt)
-        except (OSError, ValueError) as exc:
-            parser.error(f"invalid history: {exc}")
-        historical["log_status"] = log_status
+    try:
+        historical = load_history(args.history, args.log)
+    except (OSError, ValueError) as exc:
+        parser.error(f"invalid history: {exc}")
     print(json.dumps({"current": collect_current(), "historical": historical}, indent=2))
     return 0
 
