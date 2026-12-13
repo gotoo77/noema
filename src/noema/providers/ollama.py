@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from noema.lifecycle.diagnostics import DiagnosticSnapshot
 from noema.lifecycle.events import ModelEvent, ModelEventKind
 from noema.lifecycle.models import (
     ModelDescriptor,
@@ -21,6 +24,7 @@ from noema.lifecycle.models import (
 )
 from noema.lifecycle.protocols import ModelEventCallback
 from noema.models import CapabilityState, ResourceCapabilities
+from noema.providers.ollama_snapshot import collect_current, load_history
 
 OLLAMA_MODEL_NOT_FOUND_MESSAGE = (
     "Model not found in Ollama. This local provider can only install Ollama model identifiers."
@@ -28,9 +32,37 @@ OLLAMA_MODEL_NOT_FOUND_MESSAGE = (
 
 
 class OllamaModelProvider:
-    def __init__(self, *, host: str = "http://127.0.0.1:11434", timeout_s: float = 3600) -> None:
+    def __init__(
+        self,
+        *,
+        host: str = "http://127.0.0.1:11434",
+        timeout_s: float = 3600,
+        diagnostic_history: Path | None = None,
+        diagnostic_log: Path | None = None,
+    ) -> None:
         self.host = host.rstrip("/")
         self.timeout_s = timeout_s
+        self._diagnostic_history = load_history(diagnostic_history, diagnostic_log)
+
+    def diagnostic_snapshot(self) -> DiagnosticSnapshot | None:
+        # X04 only supports an explicitly local IPv4 loopback endpoint.
+        try:
+            url = urlsplit(self.host)
+            port = url.port if url.port is not None else 80
+        except ValueError:
+            return None
+        if (
+            url.scheme != "http"
+            or url.hostname != "127.0.0.1"
+            or url.username is not None
+            or url.password is not None
+            or url.path
+            or url.query
+            or url.fragment
+            or not 1 <= port <= 65535
+        ):
+            return None
+        return {"current": collect_current(port=port), "historical": self._diagnostic_history}
 
     def descriptor(self) -> ProviderDescriptor:
         return ProviderDescriptor(
