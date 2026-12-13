@@ -44,6 +44,7 @@ def test_manual_refresh_and_empty_state():
         assert "<details><summary>Détails techniques</summary>" in page
         assert "http-equiv='refresh'" not in page
         assert "href='/diagnostics'>Actualiser" in page
+        assert "href='/receipt'>Ouvrir un reçu" in page
         assert "href='/'>Modèles" in page
         app.diagnostics()
     assert [call.args[0] for call in get.call_args_list] == ["/api/version", "/api/ps"] * 2
@@ -111,16 +112,20 @@ def test_history_is_separate_from_live_state(tmp_path: Path, with_log):
         page = app_for(provider).diagnostics()
     assert "Aucun modèle chargé" in page
     assert "Exécution passée" in page
-    assert "mistral:latest · 100% CPU" in page
+    assert "mistral:latest" in page
+    assert "Placement observé après : 100% CPU" in page
+    assert "Cause inconnue" in page
+    assert "Cause probable" not in page
+    assert "OLLAMA_IGPU_ENABLE" not in page
     assert "Relevé manuel" in page
     assert "5,82 t/s · 38,71 s (HTTP)" in page
     if with_log:
-        assert "Cause probable : GPU intégré non autorisé" in page
+        assert "Observation dans l'extrait importé" in page
+        assert "Lien avec cette requête non établi" in page
         assert "AMD Radeon 780M Graphics" in page
-        assert "OLLAMA_IGPU_ENABLE" not in page.split("<details>")[0]
+        assert "startup_igpu_exclusion" in page
     else:
-        assert "Cause inconnue" in page
-        assert "Cause probable" not in page
+        assert "Observation dans l'extrait importé" not in page
 
 
 def test_no_provider():
@@ -195,3 +200,10 @@ def test_invalid_historical_metrics_not_invented(value):
     )
     assert "generation_tps" not in report
     assert "http_duration_s" not in report
+
+
+def test_legacy_reassigned_model_never_establishes_cause():
+    report = historical_diagnosis({**HISTORY, "model": "another:latest"}, LOG)
+    assert report["diagnosis"]["cause"] == "unknown"
+    assert report["diagnosis"]["request_link"] == "not_established"
+    assert "OLLAMA_IGPU_ENABLE" not in json.dumps(report)
