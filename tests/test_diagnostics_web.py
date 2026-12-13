@@ -32,9 +32,7 @@ def app_for(provider: OllamaModelProvider | None = None) -> ModelManagerWebApp:
 
 def test_manual_refresh_and_empty_state():
     app = app_for()
-    with patch(
-        GET, side_effect=[{"version": "0.40.22"}, {"models": []}] * 2
-    ) as get:
+    with patch(GET, side_effect=[{"version": "0.40.22"}, {"models": []}] * 2) as get:
         page = app.diagnostics()
         assert "Aucun modèle chargé" in page
         assert "Disponible" in page
