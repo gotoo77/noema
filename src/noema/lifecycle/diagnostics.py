@@ -39,6 +39,8 @@ class HistoricalReport(TypedDict):
     observation: dict[str, str]
     diagnosis: Diagnosis
     log_status: NotRequired[str]
+    generation_tps: NotRequired[float]
+    http_duration_s: NotRequired[float]
 
 
 class DiagnosticSnapshot(TypedDict):
