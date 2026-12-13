@@ -192,10 +192,12 @@ def _handler_for(
             self._send_html(app.index())
 
         def _latest_allowed(self) -> bool:
-            host, port = self.server.server_address
-            expected = f"127.0.0.1:{port}"
+            address = self.server.server_address
+            if not isinstance(address, tuple) or len(address) != 2:
+                return False
+            expected = f"127.0.0.1:{address[1]}"
             return (
-                host == "127.0.0.1"
+                address[0] == "127.0.0.1"
                 and self.client_address[0] == "127.0.0.1"
                 and self.headers.get("Host") == expected
                 and self.headers.get("Origin") in (None, f"http://{expected}")
