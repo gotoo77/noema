@@ -122,3 +122,24 @@ def test_latest_route_checks_local_access(allowed, host, peer, origin, site, exp
     else:
         render.assert_not_called()
         error.assert_called_once_with(403)
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["local.sock", b"local.sock", ("::1", 8765, 0, 0), ("0.0.0.0", 8765)],
+    ids=["unix-string", "unix-bytes", "ipv6", "non-loopback"],
+)
+def test_latest_rejects_non_ipv4_loopback_server(address):
+    app = ModelManagerWebApp(ModelManager())
+    handler = object.__new__(_handler_for(app, allow_latest=True))
+    handler.path = "/receipt/latest"
+    handler.server = SimpleNamespace(server_address=address)
+    handler.client_address = ("127.0.0.1", 12345)
+    handler.headers = {"Host": "127.0.0.1:8765"}
+    with (
+        patch("noema.web.app.render_latest_receipt") as render,
+        patch.object(handler, "send_error") as error,
+    ):
+        handler.do_GET()
+    render.assert_not_called()
+    error.assert_called_once_with(403)
