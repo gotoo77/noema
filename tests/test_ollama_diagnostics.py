@@ -9,7 +9,7 @@ from noema.providers.ollama_diagnostics import diagnose_igpu_exclusion
 # Terminal wrapping removed; unrelated configuration fields omitted.
 START = 'time=2026-12-13T21:17:28.033+01:00 level=INFO source=routes.go:2517 msg="server config"'
 EXCLUSION = (
-    'time=2026-12-13T21:17:34.261+01:00 level=INFO source=runner.go:405 '
+    "time=2026-12-13T21:17:34.261+01:00 level=INFO source=runner.go:405 "
     'msg="dropping integrated GPU; to enable, set OLLAMA_IGPU_ENABLE=1" '
     'id=0 library=Vulkan compute=0.0 name=Vulkan0 description="AMD Radeon 780M Graphics" pci_id=""'
 )

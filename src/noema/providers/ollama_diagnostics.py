@@ -9,7 +9,7 @@ from typing import Literal
 
 _START = re.compile(r'^time=(\S+) level=INFO source=routes\.go:\d+ msg="server config"(?: |$)')
 _EXCLUSION = re.compile(
-    r'^time=(\S+) level=INFO source=runner\.go:\d+ '
+    r"^time=(\S+) level=INFO source=runner\.go:\d+ "
     r'msg="dropping integrated GPU; to enable, set OLLAMA_IGPU_ENABLE=1" '
     r'[^\n]*\blibrary=Vulkan\b[^\n]*\bdescription="([^"\n]+)"(?: |$)'
 )
