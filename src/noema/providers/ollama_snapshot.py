@@ -86,6 +86,17 @@ def _read(path: Path) -> str:
     return data.decode("utf-8-sig")
 
 
+def _optional_metric(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 <= value < float("inf"):
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
 def historical_diagnosis(history: object, log_excerpt: str) -> HistoricalReport:
     """Explicitly attested historical CPU observation, never inferred from live state."""
     if not isinstance(history, dict) or history.get("placement") != "100% CPU":
@@ -107,10 +118,17 @@ def historical_diagnosis(history: object, log_excerpt: str) -> HistoricalReport:
     diagnostic = asdict(result)
     if result.observed_at is not None:
         diagnostic["observed_at"] = result.observed_at.isoformat()
-    return {
+    report: HistoricalReport = {
         "observation": {**values, "placement": "100% CPU", "source": "manual"},
         "diagnosis": cast(Diagnosis, diagnostic),
     }
+    tps = _optional_metric(history.get("generation_tps"))
+    duration = _optional_metric(history.get("http_duration_s"))
+    if tps is not None:
+        report["generation_tps"] = tps
+    if duration is not None:
+        report["http_duration_s"] = duration
+    return report
 
 
 def load_history(history: Path | None, log: Path | None) -> HistoricalReport | None:
