@@ -33,6 +33,8 @@ class Diagnosis(TypedDict):
     device: str | None
     observed_at: str | None
     evidence: str | None
+    request_link: str
+    cause: str
 
 
 class HistoricalReport(TypedDict):
