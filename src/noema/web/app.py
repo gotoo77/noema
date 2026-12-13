@@ -5,6 +5,7 @@ import html
 from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import parse_qs
 
@@ -20,6 +21,7 @@ from noema.lifecycle.models import (
 )
 from noema.models import CapabilityState
 from noema.providers import OllamaModelProvider
+from noema.web.diagnostics import render_diagnostics
 
 
 class ModelManagerWebApp:
@@ -32,6 +34,9 @@ class ModelManagerWebApp:
         with self._lock:
             last_operation = self.last_operation
         return render_index(self.manager, last_operation=last_operation)
+
+    def diagnostics(self) -> str:
+        return render_diagnostics(self.manager, css=_CSS)
 
     def install(self, provider_id: str, model_id: str) -> None:
         if model_id.strip():
@@ -112,7 +117,8 @@ def render_index(
         "<header>",
         "<p class='eyebrow'>Resources</p>",
         "<h1>Noema Resource Manager</h1>",
-        "<nav aria-label='Resource views'><strong>Models</strong></nav>",
+        "<nav aria-label='Resource views'><strong>Models</strong> "
+        "<a href='/diagnostics'>Diagnostic</a></nav>",
         "</header>",
     ]
     if last_operation is not None:
@@ -143,9 +149,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--ollama-host", default="http://127.0.0.1:11434")
+    parser.add_argument("--diagnostic-history", type=Path, help="Selected historical JSON")
+    parser.add_argument("--diagnostic-log", type=Path, help="Selected UTF-8 startup excerpt")
     args = parser.parse_args(argv)
 
-    manager = ModelManager([OllamaModelProvider(host=args.ollama_host)])
+    if args.diagnostic_history is not None and args.host != "127.0.0.1":
+        parser.error("Historical diagnostics require --host 127.0.0.1")
+    try:
+        provider = OllamaModelProvider(
+            host=args.ollama_host,
+            diagnostic_history=args.diagnostic_history,
+            diagnostic_log=args.diagnostic_log,
+        )
+    except (OSError, ValueError) as exc:
+        parser.error(f"Invalid diagnostic history: {exc}")
+    manager = ModelManager([provider])
     serve(ModelManagerWebApp(manager), host=args.host, port=args.port)
     return 0
 
@@ -153,6 +171,9 @@ def main(argv: list[str] | None = None) -> int:
 def _handler_for(app: ModelManagerWebApp) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/diagnostics":
+                self._send_html(app.diagnostics(), no_store=True)
+                return
             if self.path != "/":
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -177,11 +198,13 @@ def _handler_for(app: ModelManagerWebApp) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: object) -> None:
             return
 
-        def _send_html(self, content: str) -> None:
+        def _send_html(self, content: str, *, no_store: bool = False) -> None:
             encoded = content.encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(encoded)))
+            if no_store:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(encoded)
 
@@ -489,6 +512,7 @@ header { margin-bottom: 24px; }
 h1, h2, h3, h4 { margin: 0 0 12px; }
 .eyebrow { margin: 0 0 4px; color: #aaa; }
 nav { display: flex; gap: 8px; margin-top: 12px; }
+nav a { color: inherit; }
 nav strong { border-bottom: 2px solid #eee; padding-bottom: 4px; }
 section { border-top: 1px solid #333; padding: 24px 0; }
 .models { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
