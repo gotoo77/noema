@@ -22,8 +22,7 @@ def render_diagnostics(manager: ModelManager, *, css: str) -> str:
         "<h1>NOEMA</h1>",
         "<nav aria-label='Vues'><a href='/'>Modèles</a>",
         "<strong>Diagnostic</strong></nav></header>",
-        "<p><a href='/diagnostics'>Actualiser</a> · "
-        "<a href='/receipt'>Ouvrir un reçu</a></p>",
+        "<p><a href='/diagnostics'>Actualiser</a> · <a href='/receipt'>Ouvrir un reçu</a></p>",
     ]
     providers = manager.providers()
     if not providers:
