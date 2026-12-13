@@ -26,14 +26,17 @@ def diagnose(log: str = LOG, version: str = "0.40.22"):
     )
 
 
-def test_bmax_observed_exclusion_is_probable_not_confirmed():
+def test_bmax_exclusion_is_observed_in_excerpt_not_a_cause():
     result = diagnose()
     assert result.code == "igpu_excluded"
-    assert result.certainty == "probable"
-    assert result.action == "check_igpu_setting"
+    assert result.certainty == "observed_in_excerpt"
+    assert result.action == "check_evidence"
     assert result.device == "AMD Radeon 780M Graphics"
     assert result.observed_at == datetime.fromisoformat("2026-12-13T21:17:34.261+01:00")
-    assert result.evidence == EXCLUSION
+    assert result.evidence == "startup_igpu_exclusion"
+    assert result.request_link == "not_established"
+    assert result.cause == "unknown"
+    assert EXCLUSION not in str(asdict(result))
     assert asdict(result) == asdict(diagnose())
 
 
@@ -59,6 +62,8 @@ def test_unknown_or_unattributable_evidence(log: str):
     result = diagnose(log)
     assert result.code == "unknown_cause"
     assert result.certainty == "unknown"
+    assert result.request_link == "not_established"
+    assert result.cause == "unknown"
     assert result.action == "check_evidence"
     assert result.device is None
     assert result.evidence is None
