@@ -18,11 +18,13 @@ _EXCLUSION = re.compile(
 @dataclass(frozen=True)
 class IgpuDiagnosis:
     code: Literal["igpu_excluded", "unknown_cause"]
-    certainty: Literal["probable", "unknown"]
-    action: Literal["check_igpu_setting", "check_evidence"]
+    certainty: Literal["observed_in_excerpt", "unknown"]
+    action: Literal["check_evidence"]
     device: str | None = None
     observed_at: datetime | None = None
     evidence: str | None = None
+    request_link: Literal["not_established"] = "not_established"
+    cause: Literal["unknown"] = "unknown"
 
 
 _UNKNOWN = IgpuDiagnosis("unknown_cause", "unknown", "check_evidence")
@@ -44,13 +46,10 @@ def diagnose_igpu_exclusion(
     request_ended_at: datetime,
     cpu_observed_at: datetime,
 ) -> IgpuDiagnosis:
-    """Interpret a selected startup excerpt for a historical CPU placement.
+    """Recognize a startup exclusion in a selected, unauthenticated excerpt.
 
-    The caller must supply independently attributed startup and request times,
-    and a CPU-only observation for that same model after the request. This is
-    not a live state check. Chronology alone cannot prove instance identity.
-    Only the tested log format is recognized; uncertainty is never promoted
-    to a confirmed explanation of the request.
+    Chronology filters the candidate records. It never establishes instance,
+    model, request identity or the cause of the historical placement.
     """
     if version != "0.40.22":
         return _UNKNOWN
@@ -66,12 +65,17 @@ def diagnose_igpu_exclusion(
         if match := _START.match(line):
             starts.append(_timestamp(match[1]))
         if match := _EXCLUSION.match(line):
-            exclusions.append((_timestamp(match[1]), match[2], line))
+            exclusions.append((_timestamp(match[1]), match[2]))
     if starts != [server_started_at] or len(exclusions) != 1:
         return _UNKNOWN
-    observed_at, device, evidence = exclusions[0]
+    observed_at, device = exclusions[0]
     if observed_at is None or not server_started_at <= observed_at <= request_ended_at:
         return _UNKNOWN
     return IgpuDiagnosis(
-        "igpu_excluded", "probable", "check_igpu_setting", device, observed_at, evidence
+        "igpu_excluded",
+        "observed_in_excerpt",
+        "check_evidence",
+        device,
+        observed_at,
+        "startup_igpu_exclusion",
     )
