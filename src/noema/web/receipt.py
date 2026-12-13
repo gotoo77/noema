@@ -17,7 +17,10 @@ def render_receipt(
     script = Path(__file__).with_name("receipt.js").read_text(encoding="utf-8")
     latest = ""
     if allow_latest:
-        latest = '<p><a class="receipt-open" href="/receipt/latest">Dernier reçu PROBE partagé</a></p>'
+        latest = (
+            '<p><a class="receipt-open" href="/receipt/latest">'
+            "Dernier reçu PROBE partagé</a></p>"
+        )
     picker_label = "Ouvrir un autre reçu" if allow_latest else "Ouvrir un reçu"
     initial_notice = f"<p>{html.escape(notice)}</p>" if notice else ""
     embedded = initial_receipt.replace("<", "\\u003c")
