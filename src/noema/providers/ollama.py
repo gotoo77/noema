@@ -24,7 +24,6 @@ from noema.lifecycle.models import (
 )
 from noema.lifecycle.protocols import ModelEventCallback
 from noema.models import CapabilityState, ResourceCapabilities
-from noema.providers.ollama_snapshot import collect_current, load_history
 
 OLLAMA_MODEL_NOT_FOUND_MESSAGE = (
     "Model not found in Ollama. This local provider can only install Ollama model identifiers."
@@ -42,6 +41,9 @@ class OllamaModelProvider:
     ) -> None:
         self.host = host.rstrip("/")
         self.timeout_s = timeout_s
+        # Lazy import keeps the standalone X04 module executable via python -m.
+        from noema.providers.ollama_snapshot import load_history
+
         self._diagnostic_history = load_history(diagnostic_history, diagnostic_log)
 
     def diagnostic_snapshot(self) -> DiagnosticSnapshot | None:
@@ -62,6 +64,8 @@ class OllamaModelProvider:
             or not 1 <= port <= 65535
         ):
             return None
+        from noema.providers.ollama_snapshot import collect_current
+
         return {"current": collect_current(port=port), "historical": self._diagnostic_history}
 
     def descriptor(self) -> ProviderDescriptor:
