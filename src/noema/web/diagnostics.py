@@ -1,0 +1,105 @@
+"""Compact diagnostic view over normalized Noema observations."""
+
+from __future__ import annotations
+
+import html
+import json
+
+from noema.lifecycle.diagnostics import DiagnosticSnapshot, HistoricalReport
+from noema.lifecycle.manager import ModelManager
+
+
+def render_diagnostics(manager: ModelManager, *, css: str) -> str:
+    parts = [
+        "<!doctype html><html lang='fr'><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>",
+        "<title>NOEMA - Diagnostic</title><style>",
+        css,
+        "pre { white-space: pre-wrap; overflow-wrap: anywhere; }",
+        "summary { cursor: pointer; }",
+        "a { color: inherit; }",
+        "</style></head><body><main><header>",
+        "<h1>NOEMA</h1>",
+        "<nav aria-label='Vues'><a href='/'>Modèles</a>",
+        "<strong>Diagnostic</strong></nav></header>",
+        "<p><a href='/diagnostics'>Actualiser</a></p>",
+    ]
+    providers = manager.providers()
+    if not providers:
+        parts.append("<p>Aucun fournisseur configuré.</p>")
+    for provider in providers:
+        parts.append(f"<section><h2>{html.escape(provider.name)}</h2>")
+        snapshot = manager.diagnostic_snapshot(provider.id)
+        if snapshot is None:
+            parts.append("<p>Diagnostic non disponible pour ce fournisseur.</p>")
+        else:
+            parts.extend(_snapshot_html(snapshot))
+        parts.append("</section>")
+    parts.append("</main></body></html>")
+    return "\n".join(parts)
+
+
+def _snapshot_html(snapshot: DiagnosticSnapshot) -> list[str]:
+    current = snapshot["current"]
+    version = current["version"]["value"]
+    models = current["loaded_models"]["value"]
+    parts = ["<h3>Maintenant</h3>"]
+    if version is not None:
+        parts.append(f"<p><strong>Disponible</strong> · {html.escape(version)}</p>")
+    elif models is not None:
+        parts.append("<p><strong>Disponible</strong> · Version indisponible</p>")
+    else:
+        parts.append("<p><strong>État indisponible</strong></p>")
+    if models is None:
+        parts.append("<p>Modèles chargés : état indisponible.</p>")
+    elif not models:
+        parts.append("<p>Aucun modèle chargé.</p>")
+    else:
+        for model in models:
+            parts.append(f"<article><strong>{html.escape(model['name'])}</strong>")
+            parts.append(f"<p>Mémoire GPU déclarée : {_memory(model['vram_bytes'])}</p>")
+            parts.append("</article>")
+    historical = snapshot["historical"]
+    if historical is not None:
+        parts.extend(_historical_html(historical))
+    details = html.escape(json.dumps(snapshot, ensure_ascii=False, indent=2))
+    parts.extend(
+        [
+            "<details><summary>Détails techniques</summary>",
+            f"<pre>{details}</pre></details>",
+        ]
+    )
+    return parts
+
+
+def _memory(value: int | None) -> str:
+    if value is None:
+        return "Inconnue"
+    return f"{value / (1024 * 1024):.1f} Mio"
+
+
+def _historical_html(report: HistoricalReport) -> list[str]:
+    observation = report["observation"]
+    diagnosis = report["diagnosis"]
+    model = html.escape(observation["model"])
+    placement = html.escape(observation["placement"])
+    date = html.escape(observation["request_ended_at"])
+    parts = [
+        "<h3>Exécution passée</h3>",
+        f"<p>{model} · {placement}</p>",
+        f"<p class='hint'>{date} · Relevé manuel</p>",
+    ]
+    if diagnosis["code"] == "igpu_excluded" and diagnosis["certainty"] == "probable":
+        device = html.escape(diagnosis["device"] or "GPU intégré")
+        parts.extend(
+            [
+                "<aside class='pending'>",
+                "<strong>Cause probable : GPU intégré non autorisé</strong>",
+                f"<p>{device} écarté au démarrage.</p>",
+                "<p>À vérifier : autorisation du GPU intégré.</p>",
+                "</aside>",
+            ]
+        )
+    else:
+        parts.append("<p>Cause inconnue.</p>")
+    return parts
