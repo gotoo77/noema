@@ -18,8 +18,7 @@ def render_receipt(
     latest = ""
     if allow_latest:
         latest = (
-            '<p><a class="receipt-open" href="/receipt/latest">'
-            "Dernier reçu PROBE partagé</a></p>"
+            '<p><a class="receipt-open" href="/receipt/latest">Dernier reçu PROBE partagé</a></p>'
         )
     picker_label = "Ouvrir un autre reçu" if allow_latest else "Ouvrir un reçu"
     initial_notice = f"<p>{html.escape(notice)}</p>" if notice else ""
