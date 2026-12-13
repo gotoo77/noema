@@ -7,6 +7,7 @@ import pytest
 
 from noema.lifecycle.manager import ModelManager
 from noema.providers import OllamaModelProvider
+from noema.providers.ollama_snapshot import historical_diagnosis
 from noema.web.app import ModelManagerWebApp, _handler_for, main
 
 GET = "noema.providers.ollama_snapshot._get"
@@ -17,6 +18,8 @@ HISTORY = {
     "server_started_at": "2026-12-13T21:17:28.033+01:00",
     "request_ended_at": "2026-12-13T21:46:44+01:00",
     "cpu_observed_at": "2026-12-13T21:48:09+01:00",
+    "generation_tps": 5.82,
+    "http_duration_s": 38.71,
 }
 LOG = (
     'time=2026-12-13T21:17:28.033+01:00 level=INFO source=routes.go:2517 msg="server config"\n'
@@ -110,6 +113,7 @@ def test_history_is_separate_from_live_state(tmp_path: Path, with_log):
     assert "Exécution passée" in page
     assert "mistral:latest · 100% CPU" in page
     assert "Relevé manuel" in page
+    assert "5,82 t/s · 38,71 s (HTTP)" in page
     if with_log:
         assert "Cause probable : GPU intégré non autorisé" in page
         assert "AMD Radeon 780M Graphics" in page
@@ -178,3 +182,15 @@ def test_log_without_history_rejected():
     with pytest.raises(SystemExit) as exc:
         main(["--diagnostic-log", "server.log"])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "value", [True, -1, "5.82", float("nan"), float("inf"), 10**400],
+    ids=["bool", "negative", "string", "nan", "infinity", "overflow"],
+)
+def test_invalid_historical_metrics_not_invented(value):
+    report = historical_diagnosis(
+        {**HISTORY, "generation_tps": value, "http_duration_s": value}, LOG
+    )
+    assert "generation_tps" not in report
+    assert "http_duration_s" not in report
