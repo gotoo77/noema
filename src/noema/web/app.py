@@ -22,7 +22,7 @@ from noema.lifecycle.models import (
 from noema.models import CapabilityState
 from noema.providers import OllamaModelProvider
 from noema.web.diagnostics import render_diagnostics
-from noema.web.receipt import render_receipt
+from noema.web.receipt import render_latest_receipt, render_receipt
 
 
 class ModelManagerWebApp:
@@ -139,7 +139,7 @@ def _active_operation_refresh_meta(operation_active: bool) -> list[str]:
 
 
 def serve(app: ModelManagerWebApp, *, host: str, port: int) -> None:
-    handler = _handler_for(app)
+    handler = _handler_for(app, allow_latest=host == "127.0.0.1")
     server = HTTPServer((host, port), handler)
     print(f"Noema Resource Manager: http://{host}:{port}")
     server.serve_forever()
@@ -169,11 +169,21 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _handler_for(app: ModelManagerWebApp) -> type[BaseHTTPRequestHandler]:
+def _handler_for(
+    app: ModelManagerWebApp, *, allow_latest: bool = False
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/receipt/latest":
+                if not allow_latest or not self._latest_allowed():
+                    self.send_error(HTTPStatus.FORBIDDEN)
+                    return
+                self._send_html(render_latest_receipt(css=_CSS), no_store=True)
+                return
             if self.path == "/receipt":
-                self._send_html(render_receipt(css=_CSS), no_store=True)
+                self._send_html(
+                    render_receipt(css=_CSS, allow_latest=allow_latest), no_store=True
+                )
                 return
             if self.path == "/diagnostics":
                 self._send_html(app.diagnostics(), no_store=True)
@@ -182,6 +192,17 @@ def _handler_for(app: ModelManagerWebApp) -> type[BaseHTTPRequestHandler]:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             self._send_html(app.index())
+
+        def _latest_allowed(self) -> bool:
+            host, port = self.server.server_address
+            expected = f"127.0.0.1:{port}"
+            return (
+                host == "127.0.0.1"
+                and self.client_address[0] == "127.0.0.1"
+                and self.headers.get("Host") == expected
+                and self.headers.get("Origin") in (None, f"http://{expected}")
+                and self.headers.get("Sec-Fetch-Site") in (None, "none", "same-origin")
+            )
 
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length", "0"))
