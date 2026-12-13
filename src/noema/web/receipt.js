@@ -114,6 +114,7 @@ function present(report) {
     return {
         model: r.reported_model || r.requested_model + " (demandé, non confirmé)",
         status: STATUS[r.status],
+        ended: "Fin du relevé : " + new Date(r.ended_at).toLocaleString("fr-FR"),
         rate: format(r.generation_tps, " t/s"),
         tokens: format(r.eval_count, ""),
         client: format(r.client_duration_s, " s"),
@@ -131,6 +132,34 @@ function bindReceipt(document) {
     const error = document.getElementById("receipt-error");
     const result = document.getElementById("receipt-result");
     let selection = 0;
+    function display(text) {
+        let raw;
+        try {
+            raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+        } catch {
+            throw new Error("Fichier JSON invalide.");
+        }
+        const values = present(projectReceipt(raw));
+        for (const [key, value] of Object.entries(values)) {
+            if (key !== "observed") {
+                document.getElementById("receipt-" + key).textContent = value;
+            }
+        }
+        document.getElementById("receipt-memory").hidden = !values.observed;
+        document.getElementById("receipt-technical").open = false;
+        result.hidden = false;
+    }
+    function showError(exc) {
+        error.textContent = exc instanceof Error ? exc.message : "Lecture du reçu impossible.";
+    }
+    const initial = document.getElementById("receipt-initial")?.textContent;
+    if (initial) {
+        try {
+            display(initial);
+        } catch (exc) {
+            showError(exc);
+        }
+    }
     input.addEventListener("change", async () => {
         const id = ++selection;
         result.hidden = true;
@@ -142,24 +171,9 @@ function bindReceipt(document) {
             if (file.size > LIMIT) throw new Error("Reçu trop volumineux (64 Kio maximum).");
             const text = await file.text();
             if (id !== selection) return;
-            let raw;
-            try {
-                raw = JSON.parse(text.replace(/^\uFEFF/, ""));
-            } catch {
-                throw new Error("Fichier JSON invalide.");
-            }
-            const values = present(projectReceipt(raw));
-            for (const [key, value] of Object.entries(values)) {
-                if (key !== "observed") {
-                    document.getElementById("receipt-" + key).textContent = value;
-                }
-            }
-            document.getElementById("receipt-memory").hidden = !values.observed;
-            document.getElementById("receipt-technical").open = false;
-            result.hidden = false;
+            display(text);
         } catch (exc) {
-            if (id === selection) error.textContent = exc instanceof Error ?
-                exc.message : "Lecture du reçu impossible.";
+            if (id === selection) showError(exc);
         }
     });
 }
