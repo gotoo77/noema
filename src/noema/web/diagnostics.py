@@ -22,7 +22,8 @@ def render_diagnostics(manager: ModelManager, *, css: str) -> str:
         "<h1>NOEMA</h1>",
         "<nav aria-label='Vues'><a href='/'>Modèles</a>",
         "<strong>Diagnostic</strong></nav></header>",
-        "<p><a href='/diagnostics'>Actualiser</a></p>",
+        "<p><a href='/diagnostics'>Actualiser</a> · "
+        "<a href='/receipt'>Ouvrir un reçu</a></p>",
     ]
     providers = manager.providers()
     if not providers:
@@ -86,7 +87,8 @@ def _historical_html(report: HistoricalReport) -> list[str]:
     date = html.escape(observation["request_ended_at"])
     parts = [
         "<h3>Exécution passée</h3>",
-        f"<p>{model} · {placement}</p>",
+        f"<p>{model}</p>",
+        f"<p>Placement observé après : {placement}</p>",
         f"<p class='hint'>{date} · Relevé manuel</p>",
     ]
     metrics = []
@@ -96,17 +98,19 @@ def _historical_html(report: HistoricalReport) -> list[str]:
         metrics.append(f"{report['http_duration_s']:.2f} s (HTTP)")
     if metrics:
         parts.append(f"<p><strong>{' · '.join(metrics).replace('.', ',')}</strong></p>")
-    if diagnosis["code"] == "igpu_excluded" and diagnosis["certainty"] == "probable":
+    parts.append("<p>Cause inconnue.</p>")
+    if (
+        diagnosis["code"] == "igpu_excluded"
+        and diagnosis["certainty"] == "observed_in_excerpt"
+    ):
         device = html.escape(diagnosis["device"] or "GPU intégré")
         parts.extend(
             [
                 "<aside class='pending'>",
-                "<strong>Cause probable : GPU intégré non autorisé</strong>",
-                f"<p>{device} écarté au démarrage.</p>",
-                "<p>À vérifier : autorisation du GPU intégré.</p>",
+                "<strong>Observation dans l'extrait importé</strong>",
+                f"<p>{device} écarté au démarrage observé.</p>",
+                "<p>Lien avec cette requête non établi.</p>",
                 "</aside>",
             ]
         )
-    else:
-        parts.append("<p>Cause inconnue.</p>")
     return parts
