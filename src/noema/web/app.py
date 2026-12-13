@@ -22,6 +22,7 @@ from noema.lifecycle.models import (
 from noema.models import CapabilityState
 from noema.providers import OllamaModelProvider
 from noema.web.diagnostics import render_diagnostics
+from noema.web.receipt import render_receipt
 
 
 class ModelManagerWebApp:
@@ -171,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
 def _handler_for(app: ModelManagerWebApp) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/receipt":
+                self._send_html(render_receipt(css=_CSS), no_store=True)
+                return
             if self.path == "/diagnostics":
                 self._send_html(app.diagnostics(), no_store=True)
                 return
