@@ -107,6 +107,7 @@ def test_missing_log_preserves_history(tmp_path: Path, capsys):
         (200, b"not json", False),
         (200, b"x" * (1024 * 1024 + 1), False),
     ],
+    ids=["valid", "http-error", "non-object", "invalid-json", "oversized"],
 )
 def test_http_get_contract(status, payload, valid):
     with patch(f"{MODULE}.HTTPConnection") as connect:
