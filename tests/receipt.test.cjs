@@ -152,7 +152,7 @@ test("invalid structure is rejected", () => {
     }
 });
 
-function mockDom() {
+function mockDom(initial = "") {
     const nodes = new Map();
     const document = {
         getElementById(id) {
@@ -166,6 +166,7 @@ function mockDom() {
         assert.equal(event, "change");
         change = handler;
     };
+    document.getElementById("receipt-initial").textContent = initial;
     bindReceipt(document);
     return {
         node: id => document.getElementById("receipt-" + id),
@@ -202,4 +203,15 @@ test("slower earlier file cannot replace more recent selection", async () => {
     await first;
     assert.equal(ui.node("result").hidden, true);
     assert.match(ui.node("error").textContent, /JSON invalide/);
+});
+
+test("shared receipt uses the same projection without choosing a file", () => {
+    const raw = fixture();
+    raw.request.prompt = "PRIVATE";
+    const ui = mockDom(JSON.stringify(raw));
+    assert.equal(ui.node("model").textContent, "gemma3:4b");
+    assert.equal(ui.node("rate").textContent, "9,5 t/s");
+    assert.equal(ui.node("result").hidden, false);
+    assert.ok(ui.node("ended").textContent.includes("2026"));
+    assert.ok(!ui.node("details").textContent.includes("PRIVATE"));
 });
