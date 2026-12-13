@@ -12,13 +12,14 @@ def render_receipt(
     allow_latest: bool = False,
     initial_receipt: str = "",
     message: str = "",
+    notice: str = "",
 ) -> str:
     script = Path(__file__).with_name("receipt.js").read_text(encoding="utf-8")
-    latest = (
-        '<p><a href="/receipt/latest">Dernier reçu PROBE partagé</a></p>'
-        if allow_latest
-        else ""
-    )
+    latest = ""
+    if allow_latest:
+        latest = '<p><a class="receipt-open" href="/receipt/latest">Dernier reçu PROBE partagé</a></p>'
+    picker_label = "Ouvrir un autre reçu" if allow_latest else "Ouvrir un reçu"
+    initial_notice = f"<p>{html.escape(notice)}</p>" if notice else ""
     embedded = initial_receipt.replace("<", "\\u003c")
     initial_message = html.escape(message)
     return f"""<!doctype html>
@@ -40,6 +41,10 @@ def render_receipt(
 pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 summary {{ cursor: pointer; }}
 .receipt-picker {{ max-width: 100%; box-sizing: border-box; min-width: 0; }}
+.receipt-open {{
+  display: inline-block; padding: 8px 12px; border-radius: 6px;
+  background: #eee; color: #111; text-decoration: none;
+}}
 </style>
 </head>
 <body><main>
@@ -53,7 +58,8 @@ summary {{ cursor: pointer; }}
 </header>
 <section>
 {latest}
-<label for="receipt-file">Ouvrir un autre reçu</label>
+{initial_notice}
+<label for="receipt-file">{picker_label}</label>
 <input id="receipt-file" class="receipt-picker" type="file" accept=".json,application/json">
 <p>Lecture locale. Aucun envoi externe ni nouvelle sauvegarde.</p>
 <p id="receipt-error" class="error" role="alert">{initial_message}</p>
@@ -91,7 +97,7 @@ def render_latest_receipt(*, css: str) -> str:
     try:
         initial = read_latest_receipt()
     except FileNotFoundError:
-        return render_receipt(css=css, allow_latest=True, message="Aucun reçu PROBE partagé.")
+        return render_receipt(css=css, allow_latest=True, notice="Aucun reçu PROBE partagé.")
     except (OSError, ValueError, RecursionError):
         return render_receipt(css=css, allow_latest=True, message="Reçu partagé illisible.")
     return render_receipt(css=css, allow_latest=True, initial_receipt=initial)
