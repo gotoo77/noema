@@ -1,10 +1,26 @@
-"""Local receipt viewer; the selected file never leaves the browser."""
+"""Local receipt viewer with manual import and explicit shared-receipt reading."""
 
+import html
 from pathlib import Path
 
+from noema.web.latest_receipt import read_latest_receipt
 
-def render_receipt(*, css: str) -> str:
+
+def render_receipt(
+    *,
+    css: str,
+    allow_latest: bool = False,
+    initial_receipt: str = "",
+    message: str = "",
+) -> str:
     script = Path(__file__).with_name("receipt.js").read_text(encoding="utf-8")
+    latest = (
+        '<p><a href="/receipt/latest">Dernier reçu PROBE partagé</a></p>'
+        if allow_latest
+        else ""
+    )
+    embedded = initial_receipt.replace("<", "\\u003c")
+    initial_message = html.escape(message)
     return f"""<!doctype html>
 <html lang="fr">
 <head>
@@ -36,14 +52,16 @@ summary {{ cursor: pointer; }}
 </nav>
 </header>
 <section>
-<label for="receipt-file">Ouvrir un reçu</label>
+{latest}
+<label for="receipt-file">Ouvrir un autre reçu</label>
 <input id="receipt-file" class="receipt-picker" type="file" accept=".json,application/json">
-<p>Lecture locale uniquement. Aucun envoi ni sauvegarde.</p>
-<p id="receipt-error" class="error" role="alert"></p>
+<p>Lecture locale. Aucun envoi externe ni nouvelle sauvegarde.</p>
+<p id="receipt-error" class="error" role="alert">{initial_message}</p>
 </section>
 <section id="receipt-result" hidden aria-live="polite">
 <h2 id="receipt-model"></h2>
 <p id="receipt-status"></p>
+<p id="receipt-ended"></p>
 <h3>Pendant la requête</h3>
 <div class="receipt-grid">
 <article><span>Débit de génération</span><strong id="receipt-rate"></strong></article>
@@ -65,4 +83,15 @@ summary {{ cursor: pointer; }}
 <pre id="receipt-details"></pre>
 </details>
 </section>
-</main><script>{script}</script></body></html>"""
+</main><script type="application/json" id="receipt-initial">{embedded}</script>
+<script>{script}</script></body></html>"""
+
+
+def render_latest_receipt(*, css: str) -> str:
+    try:
+        initial = read_latest_receipt()
+    except FileNotFoundError:
+        return render_receipt(css=css, allow_latest=True, message="Aucun reçu PROBE partagé.")
+    except (OSError, ValueError, RecursionError):
+        return render_receipt(css=css, allow_latest=True, message="Reçu partagé illisible.")
+    return render_receipt(css=css, allow_latest=True, initial_receipt=initial)
