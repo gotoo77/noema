@@ -89,6 +89,13 @@ def _historical_html(report: HistoricalReport) -> list[str]:
         f"<p>{model} · {placement}</p>",
         f"<p class='hint'>{date} · Relevé manuel</p>",
     ]
+    metrics = []
+    if "generation_tps" in report:
+        metrics.append(f"{report['generation_tps']:.2f} t/s")
+    if "http_duration_s" in report:
+        metrics.append(f"{report['http_duration_s']:.2f} s (HTTP)")
+    if metrics:
+        parts.append(f"<p><strong>{' · '.join(metrics).replace('.', ',')}</strong></p>")
     if diagnosis["code"] == "igpu_excluded" and diagnosis["certainty"] == "probable":
         device = html.escape(diagnosis["device"] or "GPU intégré")
         parts.extend(
