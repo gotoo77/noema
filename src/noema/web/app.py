@@ -181,9 +181,7 @@ def _handler_for(
                 self._send_html(render_latest_receipt(css=_CSS), no_store=True)
                 return
             if self.path == "/receipt":
-                self._send_html(
-                    render_receipt(css=_CSS, allow_latest=allow_latest), no_store=True
-                )
+                self._send_html(render_receipt(css=_CSS, allow_latest=allow_latest), no_store=True)
                 return
             if self.path == "/diagnostics":
                 self._send_html(app.diagnostics(), no_store=True)
