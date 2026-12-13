@@ -185,7 +185,8 @@ def test_log_without_history_rejected():
 
 
 @pytest.mark.parametrize(
-    "value", [True, -1, "5.82", float("nan"), float("inf"), 10**400],
+    "value",
+    [True, -1, "5.82", float("nan"), float("inf"), 10**400],
     ids=["bool", "negative", "string", "nan", "infinity", "overflow"],
 )
 def test_invalid_historical_metrics_not_invented(value):
