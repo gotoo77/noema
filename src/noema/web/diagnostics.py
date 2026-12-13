@@ -99,10 +99,7 @@ def _historical_html(report: HistoricalReport) -> list[str]:
     if metrics:
         parts.append(f"<p><strong>{' · '.join(metrics).replace('.', ',')}</strong></p>")
     parts.append("<p>Cause inconnue.</p>")
-    if (
-        diagnosis["code"] == "igpu_excluded"
-        and diagnosis["certainty"] == "observed_in_excerpt"
-    ):
+    if diagnosis["code"] == "igpu_excluded" and diagnosis["certainty"] == "observed_in_excerpt":
         device = html.escape(diagnosis["device"] or "GPU intégré")
         parts.extend(
             [
