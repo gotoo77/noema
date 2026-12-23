@@ -1,0 +1,164 @@
+# NOEMA User Guide
+
+This guide covers only features that exist in the current code. Future
+ambitions are listed separately at the end.
+
+## Installation and startup
+
+NOEMA requires Python 3.11 or newer.
+
+As a library:
+
+```bash
+uv add noema
+```
+
+For local development:
+
+```bash
+uv sync --extra dev
+```
+
+Start the Noema Resource Manager web interface:
+
+```bash
+uv run noema-models
+```
+
+or, without the entry point:
+
+```bash
+uv run python -m noema.web.app
+```
+
+Options:
+
+```text
+--host HOST                  default 127.0.0.1
+--port PORT                  default 8765
+--ollama-host OLLAMA_HOST    default http://127.0.0.1:11434
+--diagnostic-history PATH    selected historical JSON (requires --host 127.0.0.1)
+--diagnostic-log PATH        selected UTF-8 startup excerpt
+```
+
+Then open <http://127.0.0.1:8765/>.
+
+## Model management
+
+The home page (`/`) lists each registered provider with its status and the
+models Ollama currently reports. It provides:
+
+- an install form (`POST /install`) that starts `ollama pull` for a model name;
+- remove actions (`POST /remove`) that start `ollama rm`;
+- operation status, progress and readable errors for the last operation.
+
+Operations run in a background thread and their state is kept in memory. The
+Ollama provider must be reachable at the configured `--ollama-host`.
+
+## Ollama diagnostic
+
+`/diagnostics` shows a compact, read-only view:
+
+- **Maintenant**: the Ollama version observed through `/api/version`, and the
+  loaded models observed through `/api/ps`, including the GPU memory Ollama
+  declares for each. `Actualiser` reloads the page.
+- **Historical evidence** (optional): when `--diagnostic-history` and
+  `--diagnostic-log` are supplied, a selected historical report and a startup
+  log excerpt can be shown.
+
+The iGPU exclusion diagnosis is deliberately bounded: it only recognizes log
+lines from **Ollama 0.40.22**. With any other Ollama version it reports an
+unknown cause. It also never attributes a cause to a specific request: the
+request link is `not_established`.
+
+## Reading receipts
+
+PROBE can write an execution receipt for one `probe ask` invocation. NOEMA
+offers two read-only views:
+
+- `/receipt`: open any local receipt JSON with the file picker. The browser
+  validates and projects it; the file is never uploaded or saved.
+- `/receipt/latest`: the last receipt shared by PROBE at
+  `~/.noema-receipts/latest.json`. The link is shown only when the server is
+  bound to `127.0.0.1`; the route additionally requires a loopback client, a
+  matching `Host` header and absent or same-origin `Origin` /
+  `Sec-Fetch-Site`.
+
+The receipt view displays the model, status, generation rate, token count,
+client and generation durations, and the later Ollama observation. Placement
+during the request and its cause are always displayed as unknown.
+
+Limits enforced by the reader:
+
+- at most 65 536 bytes (64 KiB) per receipt, inclusive (server and browser);
+- exact schema `probe.execution-receipt.v1`;
+- symlinked receipt paths are rejected;
+- the receipt is not authenticated.
+
+The full field contract is in
+[execution-receipt-contract.md](integrations/execution-receipt-contract.md).
+
+## Windows and Linux commands
+
+The commands are identical on both systems:
+
+```bash
+uv sync --extra dev
+uv run noema-models
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+node --test tests/receipt.test.cjs    # JavaScript receipt tests
+```
+
+Only the shell differs for environment variables, for example:
+
+```powershell
+# Windows PowerShell
+$env:PROBE_ROOT = 'I:\dev\probe'; uv run pytest tests/test_probe_contract.py
+```
+
+```bash
+# Linux
+PROBE_ROOT=../probe uv run pytest tests/test_probe_contract.py
+```
+
+The cross-project test is manual and is not run by the current CI. It needs a
+PROBE checkout with its own locked environment (`uv sync --extra dev` in
+PROBE). The producer runs with `PROBE_PYTHON` if set, otherwise
+`PROBE_ROOT/.venv/Scripts/python.exe` (Windows) or
+`PROBE_ROOT/.venv/bin/python` (Linux); the consumer runs in the current NOEMA
+environment.
+
+## Known limits
+
+- Running `python -m noema.web.app` prints a `RuntimeWarning` because
+  `noema.web` imports `app` before the module is executed as `__main__`. The
+  app still starts; this is a known reserve.
+- The iGPU diagnostic only applies to Ollama 0.40.22 logs. On other versions
+  the cause remains unknown.
+- The interface mixes French and English labels (for example the English
+  `Models` navigation entry next to French pages). This UX inconsistency is a
+  known reserve.
+- The receipt view renders with JavaScript; without it only the raw embedded
+  JSON is visible.
+- The web server is synchronous and single-threaded, has no authentication,
+  and keeps operation state in memory. It is intended for local use.
+- Noema v1 is text-first and in-memory; see the README for the full V1 limits.
+
+## Available now vs future ambitions
+
+Available now:
+
+- model inventory, install and remove through the resource manager;
+- Ollama diagnostic view with version, loaded models and optional historical
+  evidence;
+- receipt viewer for manually selected files and for the shared latest receipt.
+
+Future ambitions mentioned in the architecture documents, not implemented:
+
+- provider selection and configuration views;
+- storage management, parallel installs and asynchronous APIs;
+- a plugin system, persistent history, YAML configuration, remote telemetry
+  and a full-screen terminal UI.
