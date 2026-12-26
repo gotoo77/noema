@@ -169,6 +169,71 @@ a bounded daemon-thread pool:
   operation, not an absolute total-duration guarantee. Pool closure is
   non-blocking and does not wait for them.
 
+### Web responsiveness field qualification (P00-Q01)
+
+Manual qualification outside CI on Windows native (Python 3.13.9, Ollama
+0.40.26, llama.cpp b13368 CUDA 13.5, RTX 5060, candidate
+`b095f7eee4f054e04fee1ebc0289d41711600ec8`, base
+`aff16c1d23c380ced22c6ecc0625cab76664dac9`). Evidence is preserved locally in
+`I:\dev\_qualifications\noema\web-responsiveness-p00-q01\` (`README.md`,
+`MANIFEST.json`, `checksums.sha256`, `evidence/`).
+
+Scenario results (all PASS):
+
+- **A — nominal** (Ollama and llama.cpp available): 10 sequential `GET /`, all
+  HTTP 200. Each page showed Ollama `running` with its 8 models and llama.cpp
+  `running` with `noema-smoke`, `Context = 2048`, `Size = 690.2 MB`; anchors,
+  capability-gated actions and `/diagnostics` were present. `GET /`: min
+  0.065505 s, median 0.070748 s, mean 0.091404 s, max 0.251582 s (target mean
+  <= 0.250 s).
+- **B — llama.cpp unavailable** (only the temporary llama-server stopped): 10
+  `GET /`, all HTTP 200, max 1.045162 s (target <= 1.2 s). Every page showed
+  llama.cpp `unknown` (`Provider observation timed out.` or `llama.cpp refused
+  the connection.`), `Model inventory unavailable.`, and never `stopped`, never
+  `No installed models reported.`, with no raw technical detail; Ollama stayed
+  `running` with its 8 models. `GET /`: min 0.971272 s, median 1.010820 s,
+  mean 1.008865 s, max 1.045162 s.
+- **C — HTTP independence**: while one `GET /` was waiting (1.054910 s),
+  `GET /diagnostics` returned HTTP 200 in 0.023199 s (23.199 ms; target <=
+  0.500 s), with confirmed temporal overlap and the index request still running
+  when diagnostics completed.
+- **D — 5 concurrent refreshes** via `http.client.HTTPConnection`: all HTTP 200
+  in 1.020498-1.022196 s, with llama.cpp `unknown` / inventory unavailable and
+  Ollama `running`. Web process OS threads: 3 before, 10 during, 3 after
+  settling. The exact number of provider calls in flight is not inferred from
+  HTTP latency; single-flight and bounds are qualified by the deterministic
+  candidate tests.
+- **E — recovery**: after restarting llama-server, `/health` returned HTTP 200
+  in 1.512 s and 10 sequential `GET /` all showed Ollama `running` (8 models)
+  and llama.cpp `running` (`noema-smoke`), with no stale timeout, `unknown` or
+  `stopped` state. `GET /`: min 0.062287 s, median 0.074806 s, mean 0.077318 s,
+  max 0.108991 s.
+
+Comparison with P03-C02-Q01:
+
+- Scenario B mean fell from 4.179 s to 1.008865 s: absolute reduction
+  3.170135 s, **75.86 %** relative reduction.
+- Scenario A mean fell from 0.134 s (6 historical measures) to 0.091404 s:
+  absolute reduction 0.042596 s, 31.79 % relative reduction. Historical A
+  samples were fewer and taken under different process/cache conditions.
+
+Properties observed on the field: coexistence, independent statuses, exact
+inventories, capability-gated actions, diagnostics, A/B/C/D/E HTTP latencies,
+HTTP overlap, recovery, OS thread count and model-blob integrity.
+
+Properties qualified only by deterministic candidate tests (no instrumentation
+was added to the candidate): exact single-flight / provider-call counts, strict
+4-worker / 4-pending / 2-per-provider bounds, generation invalidation after
+mutation, inclusive `completed_at` boundary, non-blocking pool/server close and
+HTTP 503 saturation beyond 8 concurrent requests.
+
+Residual limits: calls still running at the 1.0 s deadline are not cancelled
+and continue until the provider returns or a blocking socket operation reaches
+its timeout (llama.cpp 5 s, Ollama 3600 s by default); the deadline bounds the
+wait only. Under full HTTP saturation (8 request threads) every route receives
+the same plain-text HTTP 503. Q01 was run manually on this local Windows machine
+and is not executed by CI.
+
 ### Provider observation semantics
 
 - `ModelManager.list_installed()` and `ModelManager.list_available()` raise
