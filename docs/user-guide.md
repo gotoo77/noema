@@ -132,12 +132,26 @@ Observation rules:
   returning the inspected descriptor.
 - Unknown optional metadata is left `None`; raw provider payloads are not
   exposed in `ModelDescriptor.metadata`.
+- `size_bytes` comes from `/v1/models` `meta.size`, the model size reported by
+  llama.cpp. This is the tensor-data size reported by llama.cpp as `file size`
+  and `CUDA0 model buffer size`, not the physical GGUF file size on disk, which
+  also includes the GGUF header, metadata and alignment. For SmolLM2 360M F16,
+  `size_bytes` is `723767040` (690.24 MiB) while the GGUF file is `725553792`
+  bytes (691.94 MiB), a difference of `1786752` bytes. `size_bytes` must not be
+  used as an exact on-disk footprint. It stays `None` when absent or invalid.
 
 Limits: this first increment does not cover llama.cpp router mode, dynamic
 load/unload, model installation/removal, provider-neutral diagnostics, or
-registration in the `noema-models` web interface. No real llama.cpp server,
-GGUF model, or GPU (including Windows native RTX 5060 or WSL) has been
-qualified yet.
+registration in the `noema-models` web interface.
+
+Field qualification (manual, outside CI): on Windows native with Python 3.13.9,
+CUDA 13.5 and an NVIDIA GeForce RTX 5060 8 GiB, llama.cpp b13368 (commit
+`7b923e60af99239b876f33c192b736623ab573cf`) loaded the existing Ollama SmolLM2
+360M F16 GGUF blob directly, without copy or conversion. All 33/33 layers were
+loaded on CUDA0, the effective context was 2048 tokens, the read-only methods
+and the three GET endpoints were verified, `provider_status()` became `UNKNOWN`
+after the server stopped, and the weight SHA-256 was unchanged. No inference or
+benchmark was run. WSL execution remains unqualified.
 
 ## Ollama diagnostic
 
@@ -229,6 +243,16 @@ environment.
   JSON is visible.
 - The web server is synchronous and single-threaded, has no authentication,
   and keeps operation state in memory. It is intended for local use.
+- Known timestamp anomaly for unsupported operations: when `ModelManager`
+  rejects `install_model()` or `remove_model()` on a provider without that
+  capability, the returned `FAILED` `ModelOperation` with code
+  `unsupported_operation` can have `ended_at` slightly earlier than
+  `started_at`. Observed during llama.cpp qualification: install `started_at`
+  `2026-12-26T14:13:31.254703+00:00`, `ended_at`
+  `2026-12-26T14:13:31.254618+00:00`; remove `started_at`
+  `2026-12-26T14:13:31.256534+00:00`, `ended_at`
+  `2026-12-26T14:13:31.256472+00:00`. This is recorded as-is; no functional
+  correction is part of P03-C01.
 - Noema v1 is text-first and in-memory; see the README for the full V1 limits.
 
 ## Available now vs future ambitions
