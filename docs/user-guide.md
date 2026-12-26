@@ -37,6 +37,8 @@ Options:
 --host HOST                  default 127.0.0.1
 --port PORT                  default 8765
 --ollama-host OLLAMA_HOST    default http://127.0.0.1:11434
+--llamacpp-host LLAMACPP_HOST
+                               default http://127.0.0.1:9931
 --diagnostic-history PATH    selected historical JSON (requires --host 127.0.0.1)
 --diagnostic-log PATH        selected UTF-8 startup excerpt
 ```
@@ -45,15 +47,31 @@ Then open <http://127.0.0.1:8765/>.
 
 ## Model management
 
-The home page (`/`) lists each registered provider with its status and the
-models Ollama currently reports. It provides:
+The home page (`/`) renders every registered provider simultaneously, with a
+provider anchor navigation and a separate section per provider. `noema-models`
+registers `OllamaModelProvider` first and `LlamaCppModelProvider` second. Each
+provider section is observed independently: status, capabilities, inventory and
+only the actions actually supported.
 
-- an install form (`POST /install`) that starts `ollama pull` for a model name;
-- remove actions (`POST /remove`) that start `ollama rm`;
-- operation status, progress and readable errors for the last operation.
+- For Ollama (`--ollama-host`), the install form (`POST /install`) starts
+  `ollama pull` for a model name and remove actions (`POST /remove`) start
+  `ollama rm`. Operation status, progress and readable errors are shown for the
+  last operation.
+- For llama.cpp (`--llamacpp-host`, default `http://127.0.0.1:9931`), the
+  single-model server is observed read-only: no install form and no remove
+  action are rendered because `model_installation` and `model_removal` are
+  `UNSUPPORTED`.
+- Installation and removal forms are rendered only when the corresponding
+  capability is `SUPPORTED`. Both `UNSUPPORTED` and `UNKNOWN` hide the form,
+  and direct `POST /install` or `POST /remove` requests are still rejected by
+  `ModelManager` with `unsupported_operation`.
+- `/diagnostics` keeps the Ollama-specific diagnostic view. Providers without a
+  diagnostic snapshot, including llama.cpp, display
+  `Diagnostic non disponible pour ce fournisseur.`
 
 Operations run in a background thread and their state is kept in memory. The
-Ollama provider must be reachable at the configured `--ollama-host`.
+Ollama provider must be reachable at the configured `--ollama-host` and the
+llama.cpp provider at the configured `--llamacpp-host`.
 
 `POST /install` and `POST /remove` only accept same-machine browser forms: the
 server must be bound to `127.0.0.1`, the client must be loopback, `Host` must
@@ -243,6 +261,13 @@ environment.
   JSON is visible.
 - The web server is synchronous and single-threaded, has no authentication,
   and keeps operation state in memory. It is intended for local use.
+- Provider rendering is logically independent but not temporally independent.
+  For each provider, the page calls `provider_status()` then `list_installed()`
+  sequentially. One provider's exception does not hide the other providers, but
+  a slow provider delays the providers rendered after it, up to its configured
+  timeout (Ollama default 3600 s, llama.cpp default 5 s). This was observed with
+  controlled provider doubles; no concurrency or timeout change is part of
+  P03-C02-C01.
 - Known timestamp anomaly for unsupported operations: when `ModelManager`
   rejects `install_model()` or `remove_model()` on a provider without that
   capability, the returned `FAILED` `ModelOperation` with code
