@@ -32,7 +32,7 @@ jobs:
       - name: Pytest
         run: uv run --no-sync pytest
       - name: JavaScript tests
-        run: node --test tests/receipt.test.cjs
+        run: node --test tests/receipt.test.cjs tests/noema-web.test.cjs
       - name: Ruff check
         run: uv run --no-sync ruff check .
       - name: Ruff format check

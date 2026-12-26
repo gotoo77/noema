@@ -10,25 +10,30 @@ from noema.lifecycle.manager import ModelManager
 
 
 def render_diagnostics(manager: ModelManager, *, css: str) -> str:
+    from noema.web.shell import topbar_html
+
     parts = [
         "<!doctype html><html lang='fr'><head><meta charset='utf-8'>",
         "<meta name='viewport' content='width=device-width, initial-scale=1'>",
         "<title>NOEMA - Diagnostic</title><style>",
         css,
-        "pre { white-space: pre-wrap; overflow-wrap: anywhere; }",
-        "summary { cursor: pointer; }",
-        "a { color: inherit; }",
-        "</style></head><body><main><header>",
-        "<h1>NOEMA</h1>",
-        "<nav aria-label='Vues'><a href='/'>Modèles</a>",
-        "<strong>Diagnostic</strong></nav></header>",
-        "<p><a href='/diagnostics'>Actualiser</a> · <a href='/receipt'>Ouvrir un reçu</a></p>",
+        "</style></head><body>",
+        "<a class='skip-link' href='#main'>Aller au contenu principal</a>",
+        topbar_html("diagnostics", in_index=False),
+        "<main class='page' id='main'><header class='page-head'>",
+        "<p class='eyebrow'>NOEMA · Observabilité</p>",
+        "<h1>Diagnostics</h1>",
+        "<nav class='subnav' aria-label='Actions diagnostic'>",
+        "<a href='/'>Modèles</a>",
+        "<a href='/diagnostics'>Actualiser</a>",
+        "<a href='/receipt'>Ouvrir un reçu</a>",
+        "</nav></header>",
     ]
     providers = manager.providers()
     if not providers:
-        parts.append("<p>Aucun fournisseur configuré.</p>")
+        parts.append("<p class='empty-state'>Aucun fournisseur configuré.</p>")
     for provider in providers:
-        parts.append(f"<section><h2>{html.escape(provider.name)}</h2>")
+        parts.append(f"<section class='diagnostic-card'><h2>{html.escape(provider.name)}</h2>")
         try:
             snapshot = manager.diagnostic_snapshot(provider.id)
         except Exception:

@@ -73,6 +73,39 @@ Operations run in a background thread and their state is kept in memory. The
 Ollama provider must be reachable at the configured `--ollama-host` and the
 llama.cpp provider at the configured `--llamacpp-host`.
 
+The web interface uses the NOEMA Precision Control shell with four spaces:
+`Vue globale` (default provider supervision cockpit), `Modèles` (dense inventory,
+local search and model management), `Diagnostics` and `Reçus PROBE`. Provider
+selection and model filtering are local actions that do not query providers.
+
+- The `Modèles` view and the essential management forms remain reachable without
+  JavaScript. With JavaScript disabled, a removal requires ticking an explicit
+  confirmation checkbox before the existing `POST /remove` form can be submitted;
+  with JavaScript enabled, the modal confirmation is used instead.
+  Historical `#provider-<id>` anchors open the `Modèles` view and reach the
+  provider.
+- Presentation state (selected view, provider filter, search, current install
+  input and relevant focus) is kept in local `sessionStorage` across refreshes
+  and returns from mutations. A remembered provider filter that no longer
+  matches any configured provider is normalized back to `Tous` before the first
+  render. It never re-executes a mutation or reopens a confirmation dialog
+  automatically.
+- Switching between `Vue globale` and `Modèles` replaces the current history
+  entry (`history.replaceState`): tabs do not create intermediate browser
+  Back/Forward entries. Direct `#view-models` / `#view-global` /
+  `#provider-<id>` hashes still take priority over the remembered view.
+- A missing metadata field is omitted, a partial model count is never presented
+  as an exhaustive total, and a status timestamp (`Statut observé à ...`) is
+  shown only when the status observation completed without error. Inventories
+  do not inherit the status timestamp.
+- Model sizes and provider storage values are labelled as provider-declared
+  sizes; they are not a measurement of physical disk or VRAM usage.
+- The offline Lucide icon subset is vendored from the Studio heritage with its
+  ISC notice in `src/noema/web/LICENSE-lucide.txt` (no CDN or runtime download).
+
+The web observation bounds and HTTP concurrency cap described below are
+unchanged.
+
 `POST /install` and `POST /remove` only accept same-machine browser forms: the
 server must be bound to `127.0.0.1`, the client must be loopback, `Host` must
 be `127.0.0.1:<port>`, `Origin` must be `http://127.0.0.1:<port>`,
@@ -233,6 +266,54 @@ its timeout (llama.cpp 5 s, Ollama 3600 s by default); the deadline bounds the
 wait only. Under full HTTP saturation (8 request threads) every route receives
 the same plain-text HTTP 503. Q01 was run manually on this local Windows machine
 and is not executed by CI.
+
+### NOEMA Precision Control field qualification (UX-P01-Q01)
+
+Manual qualification outside CI on Windows native with Python 3.13.9, Ollama
+0.40.26 and llama.cpp b13368 (CUDA 13.5, RTX 5060) for candidate
+`3bb4a2b9cf91fe0702c1a292c9543e1f9ed40516` (PR #8, base
+`be8e44cb5956847293f41fff795ddb5edca168e1`). The existing SmolLM2 360M F16
+GGUF blob was loaded directly as `noema-smoke` (effective context 2048) without
+inference, download, copy or model mutation. Durable evidence is preserved in
+`I:\dev\_qualifications\noema\ux-p01-q01\` (`README.md`, `MANIFEST.json`,
+`checksums.sha256`, `evidence/`).
+
+Automated results (all PASS):
+
+- A — Ollama and llama.cpp available: 10 sequential `GET /`, all HTTP 200;
+  min 0.060695 s, median 0.064342 s, mean **0.065317 s**, max 0.072881 s
+  (target mean <= 0.250 s).
+- B — llama.cpp unavailable: 10 `GET /`, all HTTP 200; min 0.911391 s,
+  median 1.011782 s, mean 0.997897 s, max **1.031895 s** (target <= 1.2 s).
+  Ollama stayed `running` with its 8 models; llama.cpp became `unknown` with
+  inventory unavailable, never `stopped`, never a fabricated empty inventory,
+  and no raw technical detail.
+- C — HTTP independence: while one `GET /` was in progress for 1.052360 s,
+  `GET /diagnostics` returned HTTP 200 in **0.044427 s** (target <= 0.5 s),
+  with confirmed temporal overlap.
+- D — 5 concurrent `GET /` refreshes: all HTTP 200 in 1.008588-1.024843 s;
+  web process OS threads went from 3 to 10 during the burst and back to 3 after
+  settling. A complementary 10-request burst returned 8 x HTTP 200 and
+  2 x HTTP 503, matching the explicit HTTP concurrency cap of 8.
+- E — recovery after restarting llama.cpp: 10 `GET /`, all HTTP 200; min
+  0.060607 s, median 0.066904 s, mean **0.071140 s**, max 0.104426 s; both
+  providers `running` and `noema-smoke` visible again with no stale state.
+
+Browser recipe executed: `node tests/web_ui_browser_check.cjs http://127.0.0.1:8879/`
+(exit 0). It checked the four spaces, local search/filtering, single-provider
+panel expansion, historical `#provider-*` anchor, `sessionStorage` persistence
+and focus restoration, stale filter normalization, no-JavaScript fallback with
+required native confirmation, reduced-motion rule, responsive layouts at
+1920x1080, 2560x1440 and 390x844 without horizontal overflow, and removal
+dialog cancellation/Escape with focus return. No real mutation was performed.
+
+The visual human review accepted the NOEMA Precision Control interface. One
+non-blocking reserve was recorded: the absence of real model-family icons from
+LLM Lab Studio. Follow-up improvements are tracked in
+[NOEMA-UX-P02-POLISH](https://github.com/gotoo77/noema/issues/9), which is not
+implemented in UX-P01. The original C01 mandate file
+`NOEMA-UX-P01-C01.md` was absent from the environment and remains a documentary
+limit that cannot be verified.
 
 ### Provider observation semantics
 
