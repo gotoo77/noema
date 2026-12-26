@@ -96,7 +96,7 @@ The lifecycle contracts are composable:
 - `ModelInstaller`
 - `ModelRemover`
 
-Ollama is implemented as one provider behind those contracts. No lifecycle object exposes raw Ollama responses.
+Ollama is implemented as one provider behind those contracts. `LlamaCppModelProvider` (`noema.providers.llamacpp`) is a read-only single-model provider for llama.cpp server (`http://127.0.0.1:9931` by default): it implements provider status, model inventory and model inspection, and declares installation, removal, remote catalog and diagnostics unsupported. No lifecycle object exposes raw provider responses.
 
 Provider runtime state is represented separately as `ProviderStatus`. It is not a model and not an operation: it reports whether a provider is reachable, how many models it currently reports, storage usage when known, and user-readable provider errors.
 

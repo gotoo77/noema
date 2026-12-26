@@ -87,6 +87,50 @@ page or connect directly to the port.
   message `Ollama could not remove model <id>.`. The web interface never
   presents such a removal as successful.
 
+## llama.cpp provider (read-only, single-model)
+
+`LlamaCppModelProvider` (`noema.providers.llamacpp`) targets a single-model
+`llama-server -m model.gguf` instance at `http://127.0.0.1:9931` by default,
+with a configurable short `timeout_s` (5 seconds by default).
+
+Supported facets:
+
+- `descriptor()`: provider id `llamacpp`, kind `local-model-runtime` ;
+- `provider_status()`: `GET /health` ;
+- `list_installed()`: `GET /v1/models` ;
+- `inspect_model(model_id)`: `GET /v1/models` then `GET /props`.
+
+Only these read-only endpoints are used: `GET /health`, `GET /v1/models` and
+`GET /props`. The provider never calls `/models/load`, `/models/unload`,
+`POST /models`, `DELETE /models`, `/models?reload=1`, `/props?model=...` or any
+inference endpoint. Model loading is not installation, and unloading is not
+removal: `model_installation`, `model_removal`, `remote_catalog` and
+`operation_progress` are declared `UNSUPPORTED`, and the catalog, installer,
+remover and diagnostic reporter facets are not implemented.
+
+Observation rules:
+
+- `/health` HTTP 200 with `{"status":"ok"}` is `RUNNING`; HTTP errors
+  (including 503 while loading) and invalid/incomplete HTTP responses are
+  `DEGRADED`; refused, timed-out or interrupted connections are `UNKNOWN`.
+- A valid `{"data": []}` response is a valid empty inventory. An invalid
+  response or malformed model entry is an error, never an empty inventory.
+- The single-model endpoint may return at most one model. More than one is
+  rejected as an invalid single-model response.
+- `context_window` is the configured/effective context from
+  `GET /props` (`default_generation_settings.n_ctx`) or `/v1/models`
+  `meta.n_ctx`, never the training context `meta.n_ctx_train`. When unknown it
+  stays `None`.
+- `inspect_model()` verifies that `/props` `model_alias` matches the
+  `/v1/models` identity (or `model_path` when `model_alias` is absent) before
+  returning the inspected descriptor.
+- Unknown optional metadata is left `None`; raw provider payloads are not
+  exposed in `ModelDescriptor.metadata`.
+
+Limits: this first increment does not cover llama.cpp router mode, dynamic
+load/unload, model installation/removal, provider-neutral diagnostics, or
+registration in the `noema-models` web interface.
+
 ## Ollama diagnostic
 
 `/diagnostics` shows a compact, read-only view:
