@@ -86,8 +86,14 @@ selection and model filtering are local actions that do not query providers.
   provider.
 - Presentation state (selected view, provider filter, search, current install
   input and relevant focus) is kept in local `sessionStorage` across refreshes
-  and returns from mutations. It never re-executes a mutation or reopens a
-  confirmation dialog automatically.
+  and returns from mutations. A remembered provider filter that no longer
+  matches any configured provider is normalized back to `Tous` before the first
+  render. It never re-executes a mutation or reopens a confirmation dialog
+  automatically.
+- Switching between `Vue globale` and `Modèles` replaces the current history
+  entry (`history.replaceState`): tabs do not create intermediate browser
+  Back/Forward entries. Direct `#view-models` / `#view-global` /
+  `#provider-<id>` hashes still take priority over the remembered view.
 - A missing metadata field is omitted, a partial model count is never presented
   as an exhaustive total, and a status timestamp (`Statut observé à ...`) is
   shown only when the status observation completed without error. Inventories

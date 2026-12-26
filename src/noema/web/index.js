@@ -72,6 +72,19 @@ function toneClass(value) {
   return `tone-${hash % 5}`;
 }
 
+function normalizeProviderFilter(providerFilter, availableProviderIds) {
+  if (
+    typeof providerFilter !== "string" ||
+    !providerFilter ||
+    providerFilter === "all"
+  ) {
+    return "all";
+  }
+  return Array.isArray(availableProviderIds) && availableProviderIds.includes(providerFilter)
+    ? providerFilter
+    : "all";
+}
+
 function viewForHash(hash, storedView) {
   const value = String(hash || "");
   if (value === "#view-models" || value === "#models") {
@@ -98,8 +111,14 @@ function bindIndex(documentObject, windowObject) {
   const search = documentObject.getElementById("model-search");
   const dialog = documentObject.getElementById("confirm-remove");
   const pending = { form: null, trigger: null, restoreFocus: true };
+  const availableProviderIds = filterButtons.map(
+    (button) => button.getAttribute("data-provider-filter") || ""
+  );
   let currentView = saved.view;
-  let currentProviderFilter = saved.providerFilter;
+  let currentProviderFilter = normalizeProviderFilter(
+    saved.providerFilter,
+    availableProviderIds
+  );
 
   function installForms() {
     return Array.from(documentObject.querySelectorAll("form[action='/install']"));
@@ -241,7 +260,7 @@ function bindIndex(documentObject, windowObject) {
       const form = installForms().find((item) => providerIdForForm(item) === focus.provider);
       target = form ? form.querySelector("input[name='model_id']") : null;
     }
-    if (!target || (target.closest && target.closest("[hidden]"))) return;
+    if (!target || (target.closest && target.closest("[hidden], .is-hidden"))) return;
     target.focus();
     if (
       typeof focus.start === "number" &&
@@ -262,6 +281,7 @@ function bindIndex(documentObject, windowObject) {
       event.preventDefault();
       const view = href.endsWith("#view-models") ? "models" : "global";
       if (windowObject.history && windowObject.history.replaceState) {
+        // Tabs replace the current entry: no intermediate Back/Forward entry.
         windowObject.history.replaceState(null, "", view === "models" ? "#view-models" : "#view-global");
       }
       showView(view);
@@ -387,6 +407,7 @@ function bindIndex(documentObject, windowObject) {
     if (target) target.scrollIntoView();
   }
   restoreFocus(saved.focus);
+  persist();
 }
 
 if (typeof document !== "undefined") {
@@ -400,6 +421,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     initials,
     toneClass,
+    normalizeProviderFilter,
     viewForHash,
     loadPresentationState,
     savePresentationState,

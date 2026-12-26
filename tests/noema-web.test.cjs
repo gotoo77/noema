@@ -33,6 +33,17 @@ test("stable tone class is deterministic and bounded", () => {
   assert.match(first, /^tone-[0-4]$/);
 });
 
+test("stale provider filters normalize to all while valid filters are preserved", () => {
+  const providers = ["ollama", "llamacpp"];
+  assert.equal(ui.normalizeProviderFilter("ollama", providers), "ollama");
+  assert.equal(ui.normalizeProviderFilter("llamacpp", providers), "llamacpp");
+  assert.equal(ui.normalizeProviderFilter("stale-provider", providers), "all");
+  assert.equal(ui.normalizeProviderFilter("", providers), "all");
+  assert.equal(ui.normalizeProviderFilter("all", providers), "all");
+  assert.equal(ui.normalizeProviderFilter(null, providers), "all");
+  assert.equal(ui.normalizeProviderFilter("ollama", []), "all");
+});
+
 test("provider anchors resolve to the models view with the anchor", () => {
   assert.deepEqual(ui.viewForHash("#provider-ollama", "global"), {
     view: "models",

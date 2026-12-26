@@ -270,6 +270,42 @@ async function main() {
     assert.notEqual(report.reducedMotion.transitionDuration, "0s");
     assert.notEqual(report.reducedMotion.animationDuration, "0s");
 
+    await evaluate(`sessionStorage.setItem("noema-ui-presentation-v1", JSON.stringify({
+      view: "global",
+      providerFilter: "stale-provider",
+      search: "",
+      installValues: {},
+      focus: null
+    }))`);
+    await send("Page.reload", { ignoreCache: true });
+    await sleep(700);
+    report.staleProviderFilter = await evaluate(`({
+      visiblePanels: Array.from(document.querySelectorAll(".overview-panel")).filter((p) => !p.hidden).length,
+      totalPanels: document.querySelectorAll(".overview-panel").length,
+      allPressed: document.querySelector("[data-provider-filter='all']")?.getAttribute("aria-pressed"),
+      stored: sessionStorage.getItem("noema-ui-presentation-v1")
+    })`);
+    assert.equal(report.staleProviderFilter.visiblePanels, report.staleProviderFilter.totalPanels);
+    assert.equal(report.staleProviderFilter.allPressed, "true");
+    assert.ok(report.staleProviderFilter.stored.includes('"providerFilter":"all"'));
+
+    report.f4HiddenFocus = await evaluate(`(async () => {
+      sessionStorage.setItem("noema-ui-presentation-v1", JSON.stringify({
+        view: "global",
+        providerFilter: "all",
+        search: "",
+        installValues: {},
+        focus: { id: "model-search", start: 0, end: 0 }
+      }));
+      location.hash = "#view-global";
+      return new Promise((resolve) => setTimeout(() => resolve({
+        modelsDisplay: getComputedStyle(document.getElementById("view-models")).display,
+        activeId: document.activeElement.id
+      }), 150));
+    })()`);
+    assert.equal(report.f4HiddenFocus.modelsDisplay, "none");
+    assert.notEqual(report.f4HiddenFocus.activeId, "model-search");
+
     report.responsive = [];
     for (const [width, height] of [[1920, 1080], [2560, 1440], [390, 844]]) {
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 500 });
@@ -285,6 +321,7 @@ async function main() {
     }
 
     report.persistence = await evaluate(`(async () => {
+      document.querySelector(".main-nav a[href='#view-models']").click();
       const search = document.getElementById("model-search");
       search.value = "smollm";
       search.dispatchEvent(new Event("input", { bubbles: true }));
