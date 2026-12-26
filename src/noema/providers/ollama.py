@@ -193,16 +193,38 @@ class OllamaModelProvider:
                         retryable=False,
                         on_event=on_event,
                     )
+                if terminal_success:
+                    return self._failed_operation(
+                        model_id=model_id,
+                        action="install",
+                        started_at=started_at,
+                        exc=None,
+                        user_message=OLLAMA_PULL_INCOMPLETE_MESSAGE,
+                        technical_detail="Unexpected event after terminal success confirmation.",
+                        retryable=True,
+                        on_event=on_event,
+                    )
                 progress = _progress_from_ollama(event)
                 _emit(on_event, ModelEvent(ModelEventKind.PROGRESS_UPDATED, progress=progress))
                 if event.get("status") == "success":
                     terminal_success = True
-        except (HTTPError, URLError, OSError, json.JSONDecodeError) as exc:
+        except (HTTPError, URLError, OSError) as exc:
             return self._failed_operation(
                 model_id=model_id,
                 action="install",
                 started_at=started_at,
                 exc=exc,
+                retryable=True,
+                on_event=on_event,
+            )
+        except ValueError as exc:
+            return self._failed_operation(
+                model_id=model_id,
+                action="install",
+                started_at=started_at,
+                exc=exc,
+                user_message=OLLAMA_PULL_INCOMPLETE_MESSAGE,
+                technical_detail=repr(exc),
                 retryable=True,
                 on_event=on_event,
             )
@@ -306,8 +328,9 @@ class OllamaModelProvider:
                 if not line:
                     continue
                 event = json.loads(line)
-                if isinstance(event, dict):
-                    yield event
+                if not isinstance(event, dict):
+                    raise ValueError("Ollama stream event must be a JSON object.")
+                yield event
 
     def _descriptor_from_tag(self, model: dict[str, Any]) -> ModelDescriptor:
         details = model.get("details", {})

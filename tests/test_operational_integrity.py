@@ -147,9 +147,44 @@ def _install_urlopen(pull_lines: list[bytes], paths: list[str]) -> object:
             OLLAMA_MODEL_NOT_FOUND_MESSAGE,
         ),
         (
+            [b'{"status": "success"}\n', b'{"status": "downloading"}\n'],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
+        ),
+        (
+            [b'{"status": "success"}\n', b'{"status": "pulling manifest"}\n'],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
+        ),
+        (
+            [b'{"status": "success"}\n', b"[1, 2]\n"],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
+        ),
+        (
+            [b'{"status": "success"}\n', b'{"status": "success"}\n'],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
+        ),
+        (
+            [b'{"status": "success"}\n', b'{"status": "verifying sha256 digest"}\n'],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
+        ),
+        (
             [b'{"status": "success"}\n', b'{"error": "disk full"}\n'],
             ModelOperationStatus.FAILED,
             "disk full.",
+        ),
+        (
+            [b'{"status": "success"}\n', b"{broken\n"],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
+        ),
+        (
+            [b"[1, 2]\n", b'{"status": "success"}\n'],
+            ModelOperationStatus.FAILED,
+            OLLAMA_PULL_INCOMPLETE_MESSAGE,
         ),
         (
             [b'{"status": "pulling manifest"}\n', b"[1, 2]\n"],
@@ -158,11 +193,18 @@ def _install_urlopen(pull_lines: list[bytes], paths: list[str]) -> object:
         ),
     ],
     ids=[
-        "valid",
+        "progress-then-success",
         "empty",
         "truncated",
         "provider-error",
-        "error-after-success",
+        "success-then-downloading",
+        "success-then-pulling-manifest",
+        "success-then-non-object",
+        "success-then-success",
+        "success-then-unexpected-event",
+        "success-then-provider-error",
+        "success-then-malformed-json",
+        "non-object-before-success",
         "non-object-only",
     ],
 )
@@ -190,6 +232,27 @@ def test_install_requires_terminal_success_confirmation(
         assert operation.progress is None
         assert events[-1].kind is ModelEventKind.OPERATION_FAILED
         assert all(event.kind is not ModelEventKind.OPERATION_COMPLETED for event in events)
+
+
+def test_blank_lines_around_terminal_success_are_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths: list[str] = []
+    pull_lines = [
+        b"\n",
+        b'{"status": "pulling manifest"}\n',
+        b"  \n",
+        b'{"status": "success"}\n',
+        b"\n",
+        b" \t \n",
+    ]
+    monkeypatch.setattr("noema.providers.ollama.urlopen", _install_urlopen(pull_lines, paths))
+
+    operation = OllamaModelProvider().install_model("demo:test")
+
+    assert operation.status is ModelOperationStatus.SUCCEEDED
+    assert operation.error is None
+    assert paths == ["/api/tags", "/api/pull"]
 
 
 @pytest.mark.parametrize(
