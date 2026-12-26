@@ -77,11 +77,28 @@ The web interface uses the NOEMA Precision Control shell with four spaces:
 `Vue globale` (default provider supervision cockpit), `Modèles` (dense inventory,
 local search and model management), `Diagnostics` and `Reçus PROBE`. Provider
 selection and model filtering are local actions that do not query providers.
-A model removal asks for confirmation before submitting the existing
-`POST /remove` form. A missing metadata field is omitted, a partial model count
-is never presented as an exhaustive total, and an observation timestamp is
-shown only when the observation completed. The web observation bounds and HTTP
-concurrency cap described below are unchanged.
+
+- The `Modèles` view and the essential management forms remain reachable without
+  JavaScript. With JavaScript disabled, a removal requires ticking an explicit
+  confirmation checkbox before the existing `POST /remove` form can be submitted;
+  with JavaScript enabled, the modal confirmation is used instead.
+  Historical `#provider-<id>` anchors open the `Modèles` view and reach the
+  provider.
+- Presentation state (selected view, provider filter, search, current install
+  input and relevant focus) is kept in local `sessionStorage` across refreshes
+  and returns from mutations. It never re-executes a mutation or reopens a
+  confirmation dialog automatically.
+- A missing metadata field is omitted, a partial model count is never presented
+  as an exhaustive total, and a status timestamp (`Statut observé à ...`) is
+  shown only when the status observation completed without error. Inventories
+  do not inherit the status timestamp.
+- Model sizes and provider storage values are labelled as provider-declared
+  sizes; they are not a measurement of physical disk or VRAM usage.
+- The offline Lucide icon subset is vendored from the Studio heritage with its
+  ISC notice in `src/noema/web/LICENSE-lucide.txt` (no CDN or runtime download).
+
+The web observation bounds and HTTP concurrency cap described below are
+unchanged.
 
 `POST /install` and `POST /remove` only accept same-machine browser forms: the
 server must be bound to `127.0.0.1`, the client must be loopback, `Host` must

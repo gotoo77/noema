@@ -34,6 +34,7 @@ from noema.lifecycle.models import (
 from noema.models import CapabilityState
 from noema.providers import LlamaCppModelProvider, OllamaModelProvider
 from noema.web.diagnostics import render_diagnostics
+from noema.web.icons import render_icon
 from noema.web.receipt import render_latest_receipt, render_receipt
 from noema.web.shell import (
     CSS as _CSS,
@@ -41,6 +42,7 @@ from noema.web.shell import (
 from noema.web.shell import (
     confirm_dialog_html,
     index_script_html,
+    model_monogram_html,
     monogram_html,
     observed_at_html,
     status_badge_html,
@@ -420,6 +422,7 @@ def _render_index_with_pool(
         "<meta name='viewport' content='width=device-width, initial-scale=1'>",
         *(_active_operation_refresh_meta(operation_active)),
         "<title>Noema Resource Manager — NOEMA Precision Control</title>",
+        "<script>document.documentElement.classList.add('js');</script>",
         "<style>",
         _CSS,
         "</style>",
@@ -449,7 +452,7 @@ def _render_index_with_pool(
             csrf_token=csrf_token,
         )
     )
-    body.append("<section id='view-models' class='view' data-view='models' hidden>")
+    body.append("<section id='view-models' class='view is-hidden' data-view='models'>")
     body.append("<header class='page-head'><p class='eyebrow'>NOEMA · Inventaire</p>")
     body.append("<h1>Modèles</h1>")
     body.append(
@@ -459,7 +462,8 @@ def _render_index_with_pool(
     body.append(
         "<div class='toolbar'>"
         "<div class='search'>"
-        "<label for='model-search'>Rechercher un modèle ou un provider</label>"
+        f"<label for='model-search'>{render_icon('search', size=13)} "
+        "Rechercher un modèle ou un provider</label>"
         "<input id='model-search' type='search' placeholder='Filtrer les modèles…' "
         "autocomplete='off'></div>"
         f"{_providers_nav_html(providers)}</div>"
@@ -524,6 +528,7 @@ def _global_view_html(
     if saturated:
         parts.append(
             "<div class='alert alert-warn' role='status'>"
+            f"{render_icon('triangle-alert', size=15)} "
             "<strong>Capacité d'observation saturée.</strong> "
             "Les observations incomplètes restent affichées comme indisponibles ; "
             "aucun résultat n'est inventé et aucun état n'est transformé en "
@@ -610,7 +615,14 @@ def _global_view_html(
             f"<dt>Message</dt><dd>{html.escape(status.message or '—')}</dd>"
             f"<dt>Compte observé</dt><dd>{html.escape(count_label)}</dd>"
             f"<dt>Exhaustivité</dt><dd>{html.escape(exhaustive_label)}</dd>"
-            + (f"<dt>Stockage</dt><dd>{html.escape(storage)}</dd>" if storage else "")
+            + (
+                f"<dt>Stockage déclaré</dt><dd>{html.escape(storage)}</dd>"
+                "<dt>Portée du stockage</dt>"
+                "<dd>Taille déclarée par le provider — pas une mesure de "
+                "l'occupation physique du disque ou de la VRAM</dd>"
+                if storage
+                else ""
+            )
             + "</dl>"
             + _capabilities_html(provider)
             + "</div>"
@@ -1015,7 +1027,7 @@ def _status_html(status: ProviderStatus) -> str:
         _fact("Status", status.state.value),
         _fact("Message", status.message),
         _fact("Models", str(status.model_count) if status.model_count is not None else None),
-        _fact("Storage", _format_bytes(status.storage_bytes)),
+        _fact("Stockage déclaré (provider)", _format_bytes(status.storage_bytes)),
     ]
     lines = ["<dl class='status'>", "".join(fact for fact in facts if fact), "</dl>"]
     if status.error is not None:
@@ -1036,11 +1048,14 @@ def _model_html(
         _fact("Parameters", model.parameter_size),
         _fact("Quantization", model.quantization),
         _fact("Context", str(model.context_window) if model.context_window else None),
-        _fact("Size", _format_bytes(model.size_bytes)),
+        _fact("Taille déclarée (provider)", _format_bytes(model.size_bytes)),
     ]
     parts = [
         "<article class='model-card'>",
+        "<div class='model-head'>",
+        model_monogram_html(model.name),
         f"<h4>{html.escape(model.name)}</h4>",
+        "</div>",
         "<dl>",
         "".join(fact for fact in facts if fact),
         "</dl>",
@@ -1052,7 +1067,10 @@ def _model_html(
                 f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
                 f"<input type='hidden' name='model_id' value='{html.escape(model.id)}'>",
                 f"<input type='hidden' name='csrf_token' value='{html.escape(csrf_token)}'>",
-                f"<button type='submit'{_disabled_attr(operation_active)}>Uninstall</button>",
+                "<label class='nojs-confirm'>"
+                "<input type='checkbox' required> Confirmer le retrait</label>",
+                f"<button type='submit'{_disabled_attr(operation_active)}>"
+                f"{render_icon('trash-2', size=13)}Uninstall</button>",
                 "</form>",
             ]
         )

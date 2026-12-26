@@ -3,6 +3,7 @@ from __future__ import annotations
 from noema.lifecycle.manager import ModelManager
 from noema.lifecycle.models import (
     ModelDescriptor,
+    ModelError,
     ModelState,
     ProviderDescriptor,
     ProviderStatus,
@@ -90,7 +91,7 @@ def test_shell_exposes_four_spaces_and_defaults_to_global_view() -> None:
     assert "Diagnostics" in page
     assert "Reçus PROBE" in page
     assert "id='view-global'" in page
-    assert "id='view-models' class='view' data-view='models' hidden" in page
+    assert "id='view-models' class='view is-hidden' data-view='models'" in page
     assert "data-provider-filter='all'" in page
     assert "confirm-remove" in page
     assert "Retirer ce modèle ?" in page
@@ -113,11 +114,47 @@ def test_global_view_distinguishes_partial_counts_and_missing_timestamps() -> No
     assert "Total exhaustif : non communiqué" in global_section
     assert "1 / 2" in global_section
     assert "Model inventory unavailable." in global_section
-    assert "Horodatage non affiché — observation incomplète" in global_section
-    assert "Observé 20" in global_section
+    assert "Horodatage non affiché — observation non concluante" in global_section
+    assert "Statut observé à 20" in global_section
     assert "status boom raw detail" not in page
     assert "boom raw detail" not in page
     assert "RuntimeError" not in page
+
+
+def test_failed_provider_status_never_shows_status_timestamp() -> None:
+    class FailedStatusProvider(ShellProvider):
+        def provider_status(self) -> ProviderStatus:
+            return ProviderStatus(
+                provider_id=self.provider_id,
+                state=ProviderStatusState.UNKNOWN,
+                message="p refused the connection.",
+                error=ModelError(
+                    code="provider_unavailable",
+                    user_message="p refused the connection.",
+                    retryable=True,
+                ),
+            )
+
+    page = render_index(ModelManager([FailedStatusProvider("p")]))
+    global_section = _global_section(page)
+
+    assert "Statut observé à" not in global_section
+    assert "Horodatage non affiché — observation non concluante" in global_section
+
+
+def test_monograms_use_stable_initials_and_tones() -> None:
+    provider = ShellProvider(
+        "ollama",
+        "Ollama",
+        models=[_model("ollama", "llama3.2:3b")],
+    )
+
+    first = render_index(ModelManager([provider]))
+    second = render_index(ModelManager([provider]))
+
+    assert ">OL</div>" in first
+    assert ">L2</span>" in first
+    assert first == second
 
 
 def test_all_inventories_observed_marks_total_exhaustive() -> None:
@@ -132,13 +169,40 @@ def test_all_inventories_observed_marks_total_exhaustive() -> None:
     assert "Inventaires complets" in global_section
 
 
-def test_shell_escapes_provider_names() -> None:
-    provider = ShellProvider("evil", "<b>Evil</b>", models=[_model("evil", "evil:1")])
+def test_shell_escapes_provider_and_model_values() -> None:
+    provider = ShellProvider(
+        "evil' onclick='alert(1)",
+        "<script>alert(1)</script>",
+        models=[
+            ModelDescriptor(
+                id="m' onclick='x",
+                name="<b>model</b>",
+                provider_id="evil",
+                state=ModelState.INSTALLED,
+            )
+        ],
+    )
 
     page = render_index(ModelManager([provider]))
 
-    assert "&lt;b&gt;Evil&lt;/b&gt;" in page
-    assert "<b>Evil</b>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+    assert "&lt;b&gt;model&lt;/b&gt;" in page
+    assert "<script>alert(1)</script>" not in page
+    assert "<b>model</b>" not in page
+    assert "onclick='alert(1)" not in page
+    assert "onclick='x" not in page
+
+
+def test_icons_are_offline_lucide_subset_with_isc_notice() -> None:
+    from noema.web.icons import ICON_PATHS, ICON_SOURCE, render_icon
+
+    assert "lucide-react" in ICON_SOURCE
+    assert "(ISC)" in ICON_SOURCE
+    assert {"activity", "box", "stethoscope", "database", "trash-2"} <= set(ICON_PATHS)
+    rendered = render_icon("trash-2")
+    assert rendered.startswith("<svg ")
+    assert "aria-hidden='true'" in rendered
+    assert "http://www.w3.org" not in rendered
 
 
 def test_diagnostics_and_receipt_pages_use_shared_noema_shell() -> None:

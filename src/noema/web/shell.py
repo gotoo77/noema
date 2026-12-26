@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from datetime import UTC
 from html import escape
+from pathlib import Path
 
 from noema.lifecycle.models import ProviderDescriptor, ProviderStatus
+from noema.web.icons import render_icon
 
 LOGO_MARK = (
     "<svg class='brand-logo' viewBox='0 0 32 32' aria-hidden='true'>"
@@ -54,7 +56,14 @@ body {
   min-height: 100vh;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button {
+  cursor: pointer; padding: 7px 11px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  display: inline-flex; align-items: center; gap: 6px;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+button.danger { color: var(--error); border-color: #6d3339; background: #1d1215; }
 button:disabled { opacity: .55; cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .skip-link {
@@ -63,6 +72,16 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   padding: 8px 12px; border-radius: 7px; font-weight: 700;
 }
 .skip-link:focus { left: 12px; }
+.icon { width: 16px; height: 16px; flex: 0 0 auto; }
+.nojs-confirm { display: none; align-items: center; gap: 6px; color: var(--warn); font-size: 12px; margin: 6px 0; }
+.model-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.model-head h4 { margin: 0; }
+.monogram-model { width: 28px; height: 28px; border-radius: 8px; font-size: 11px; flex: 0 0 28px; }
+.monogram.tone-0 { color: #7aa2ff; border-color: #2b446b; background: #101c2d; }
+.monogram.tone-1 { color: #35d0a5; border-color: #1d5145; background: #0c211c; }
+.monogram.tone-2 { color: #b79cff; border-color: #43385e; background: #171327; }
+.monogram.tone-3 { color: #f2b25c; border-color: #61491f; background: #211a10; }
+.monogram.tone-4 { color: #ef6b73; border-color: #5e2c31; background: #1f1114; }
 .topbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 18px;
   padding: 12px 24px; background: rgb(15 21 27 / 94%);
@@ -105,7 +124,9 @@ h4 { margin: 0 0 8px; font-size: 14px; overflow-wrap: anywhere; }
 .hint { color: var(--muted); font-size: 11px; margin: 6px 0 0; }
 .error { color: var(--error); }
 .warning { color: var(--warn); }
-.view[hidden] { display: none !important; }
+.view.is-hidden { display: none !important; }
+html:not(.js) .view.is-hidden { display: block !important; }
+html:not(.js) .nojs-confirm { display: flex !important; }
 .section-head {
   display: flex; flex-wrap: wrap; justify-content: space-between;
   gap: 10px; align-items: baseline; margin: 18px 0 10px;
@@ -174,6 +195,7 @@ h4 { margin: 0 0 8px; font-size: 14px; overflow-wrap: anywhere; }
 .btn.danger, button.danger { color: var(--error); border-color: #6d3339; background: #1d1215; }
 .btn.small { padding: 4px 8px; font-size: 12px; }
 .overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.overview-grid.is-single { grid-template-columns: minmax(0, 1fr); }
 .overview-panel, .provider-card, .diagnostic-card, section[id^="provider-"] {
   background: var(--panel); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 15px 16px;
@@ -227,7 +249,7 @@ aside p { margin: 0; font-size: 12px; }
 .state-degraded { color: var(--warn); background: #241b10; border-color: #61491f; }
 .state-unknown { color: var(--muted); background: var(--surface-2); border-color: var(--border); }
 .state-saturated, .state-stopped { color: var(--error); background: #1f1114; border-color: #5e2c31; }
-.observed-at { color: var(--muted); font-size: 10px; font-family: var(--mono); display: block; text-align: right; }
+.observed-at { color: var(--muted); font-size: 10px; font-family: var(--mono); display: flex; align-items: center; gap: 4px; justify-content: flex-end; text-align: right; }
 .overview-body { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 10px 18px; }
 .facts, dl.status {
   display: grid; grid-template-columns: max-content 1fr;
@@ -352,33 +374,75 @@ def topbar_html(active: str, *, in_index: bool) -> str:
         ("diagnostics", "Diagnostics", "Diagnostics", "/diagnostics"),
         ("receipt", "Reçus PROBE", "Reçus PROBE", "/receipt"),
     ]
+    icons = {
+        "global": "activity",
+        "models": "box",
+        "diagnostics": "stethoscope",
+        "receipt": "database",
+    }
     items: list[str] = []
     for key, label, aria, href in links:
         current = " aria-current='page'" if key == active else ""
         aria_attr = f" aria-label='{escape(aria)}'" if aria != label else ""
-        items.append(f"<a href='{href}'{aria_attr}{current}>{escape(label)}</a>")
+        items.append(
+            f"<a href='{href}'{aria_attr}{current}>{escape(label)}"
+            f"{render_icon(icons[key], size=15)}</a>"
+        )
     return (
         "<header class='topbar'>"
         f"<div class='brand'>{LOGO_MARK}"
         "<div><strong>NOEMA</strong><span>PRECISION CONTROL</span></div></div>"
         f"<nav class='main-nav' aria-label='Navigation principale'>{''.join(items)}</nav>"
         "<div class='topbar-status'>"
-        "<span class='topbar-chip'><span class='dot dot-ok'></span>Observation locale</span>"
+        f"<span class='topbar-chip'>{render_icon('shield', size=13)}"
+        "<span class='dot dot-ok'></span>Observation locale</span>"
         "</div>"
         "</header>"
     )
 
 
+def initials(value: str) -> str:
+    text = str(value or "").split(":", 1)[0]
+    parts = [part for part in _split_alnum(text) if part]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[1][0]).upper()
+    compact = "".join(parts)
+    return (compact[:2] or "?").upper()
+
+
+def _split_alnum(value: str) -> list[str]:
+    result: list[str] = []
+    current: list[str] = []
+    for char in value:
+        if char.isascii() and char.isalnum():
+            current.append(char)
+        elif current:
+            result.append("".join(current))
+            current = []
+    if current:
+        result.append("".join(current))
+    return result
+
+
+def tone_class(value: str) -> str:
+    digest = 0
+    for char in str(value or ""):
+        digest = (digest * 31 + ord(char)) & 0xFFFFFFFF
+    return f"tone-{digest % 5}"
+
+
 def monogram_html(provider: ProviderDescriptor, status: ProviderStatus) -> str:
-    letter = (provider.name or provider.id or "?").strip()[:1].upper() or "?"
-    tone = (
-        "ok"
-        if status.state.value == "running"
-        else "warn"
-        if status.state.value == "degraded"
-        else "unknown"
-    )
-    return f"<div class='monogram {tone}' aria-hidden='true'>{escape(letter)}</div>"
+    del status
+    source = provider.name or provider.id
+    label = initials(source)
+    tone = tone_class(provider.id or source)
+    return f"<div class='monogram {tone}' aria-hidden='true'>{escape(label)}</div>"
+
+
+def model_monogram_html(model_name: str) -> str:
+    label = initials(model_name)
+    tone = tone_class(model_name)
+    return f"<span class='monogram monogram-model {tone}' aria-hidden='true'>{escape(label)}</span>"
 
 
 def status_badge_html(status: ProviderStatus, outcome: object | None) -> str:
@@ -394,31 +458,42 @@ def status_badge_html(status: ProviderStatus, outcome: object | None) -> str:
     else:
         css = f"state-{state}"
         label = STATE_LABELS.get(state, state)
+    if saturated:
+        icon_name = "triangle-alert"
+    elif state == "running":
+        icon_name = "check"
+    elif state in {"degraded"}:
+        icon_name = "triangle-alert"
+    elif state == "unknown":
+        icon_name = "circle-help"
+    else:
+        icon_name = "circle"
     return (
         f"<span class='status-badge {css}'>"
+        f"{render_icon(icon_name, size=12)}"
         f"<span class='dot dot-{state}'></span>{escape(label)} "
         f"<code>{escape(state)}</code></span>"
     )
 
 
 def observed_at_html(status: ProviderStatus, outcome: object | None) -> str:
-    error_code = status.error.code if status.error is not None else None
     incomplete = outcome is not None and (
         bool(getattr(outcome, "timed_out", False))
         or bool(getattr(outcome, "saturated", False))
         or getattr(outcome, "exception", None) is not None
     )
-    if incomplete or error_code in {
-        "provider_exception",
-        "observation_timeout",
-        "observation_saturated",
-    }:
-        return "<span class='observed-at'>Horodatage non affiché — observation incomplète</span>"
+    if incomplete or status.error is not None:
+        return (
+            "<span class='observed-at'>Horodatage non affiché — observation non concluante</span>"
+        )
     try:
         stamp = status.checked_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     except (AttributeError, ValueError):
         return "<span class='observed-at'>Horodatage non affiché</span>"
-    return f"<span class='observed-at'>Observé {escape(stamp)}</span>"
+    return (
+        f"<span class='observed-at'>{render_icon('timer', size=12)}"
+        f"Statut observé à {escape(stamp)}</span>"
+    )
 
 
 def confirm_dialog_html() -> str:
@@ -434,104 +509,5 @@ def confirm_dialog_html() -> str:
 
 
 def index_script_html() -> str:
-    return """<script>
-(function () {
-  "use strict";
-  function onReady() {
-    const globalView = document.getElementById("view-global");
-    const modelsView = document.getElementById("view-models");
-    const navLinks = Array.from(document.querySelectorAll(".main-nav a"));
-    const dialog = document.getElementById("confirm-remove");
-    const pending = { form: null };
-    function showView(view) {
-      const models = view === "models";
-      if (globalView) globalView.hidden = models;
-      if (modelsView) modelsView.hidden = !models;
-      navLinks.forEach((link) => {
-        const href = link.getAttribute("href") || "";
-        const isModels = href.endsWith("#view-models");
-        const isGlobal = href.endsWith("#view-global");
-        const active = models ? isModels : isGlobal;
-        if (active) link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
-      });
-    }
-    function applyHash() {
-      const hash = window.location.hash || "";
-      showView(hash === "#view-models" || hash === "#models" ? "models" : "global");
-    }
-    navLinks.forEach((link) => {
-      const href = link.getAttribute("href") || "";
-      if (href.startsWith("#view-")) {
-        link.addEventListener("click", (event) => {
-          event.preventDefault();
-          const view = href.endsWith("#view-models") ? "models" : "global";
-          if (window.history && window.history.replaceState) {
-            window.history.replaceState(null, "", view === "models" ? "#view-models" : "#view-global");
-          }
-          showView(view);
-        });
-      }
-    });
-    window.addEventListener("hashchange", applyHash);
-    applyHash();
-
-    const providerFilters = Array.from(document.querySelectorAll("[data-provider-filter]"));
-    const overviewPanels = Array.from(document.querySelectorAll(".overview-panel"));
-    providerFilters.forEach((button) => {
-      button.addEventListener("click", () => {
-        const target = button.getAttribute("data-provider-filter") || "all";
-        providerFilters.forEach((other) => other.setAttribute("aria-pressed", other === button ? "true" : "false"));
-        overviewPanels.forEach((panel) => {
-          panel.hidden = target !== "all" && panel.getAttribute("data-provider") !== target;
-        });
-      });
-    });
-
-    const search = document.getElementById("model-search");
-    if (search) {
-      search.addEventListener("input", () => {
-        const query = (search.value || "").trim().toLowerCase();
-        document.querySelectorAll("#view-models section[id^='provider-']").forEach((section) => {
-          const cards = Array.from(section.querySelectorAll("article.model-card"));
-          let visibleCards = 0;
-          cards.forEach((card) => {
-            const match = !query || card.textContent.toLowerCase().includes(query);
-            card.hidden = !match;
-            if (match) visibleCards += 1;
-          });
-          const providerMatch = !query || section.textContent.toLowerCase().includes(query) || visibleCards > 0;
-          section.hidden = !providerMatch;
-        });
-      });
-    }
-
-    document.querySelectorAll("form[action='/remove']").forEach((form) => {
-      form.addEventListener("submit", (event) => {
-        if (form.getAttribute("data-confirmed") === "1") return;
-        event.preventDefault();
-        pending.form = form;
-        const dialogText = document.getElementById("confirm-text");
-        if (dialogText) dialogText.textContent = "Confirmer le retrait de ce modèle via le serveur local ?";
-        if (dialog && typeof dialog.showModal === "function") {
-          dialog.showModal();
-          const cancel = document.getElementById("confirm-cancel");
-          if (cancel) cancel.focus();
-        }
-      });
-    });
-    const cancel = document.getElementById("confirm-cancel");
-    if (cancel) cancel.addEventListener("click", () => dialog && dialog.close());
-    const ok = document.getElementById("confirm-ok");
-    if (ok) ok.addEventListener("click", () => {
-      const form = pending.form;
-      pending.form = null;
-      if (dialog) dialog.close();
-      if (form) { form.setAttribute("data-confirmed", "1"); form.submit(); }
-    });
-    if (dialog) dialog.addEventListener("close", () => { pending.form = null; });
-  }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onReady);
-  else onReady();
-})();
-</script>"""
+    script = Path(__file__).with_name("index.js").read_text(encoding="utf-8")
+    return f"<script>{script}</script>"
