@@ -39,9 +39,23 @@ class ModelManager:
 
     def provider_status(self, provider_id: str) -> ProviderStatus:
         provider = self.provider(provider_id)
-        if isinstance(provider, ProviderStatusReporter):
-            return provider.provider_status()
         descriptor = provider.descriptor()
+        if isinstance(provider, ProviderStatusReporter):
+            try:
+                return provider.provider_status()
+            except Exception as exc:
+                return ProviderStatus(
+                    provider_id=descriptor.id,
+                    state=ProviderStatusState.UNKNOWN,
+                    message="Provider status unavailable.",
+                    error=ModelError(
+                        code="provider_exception",
+                        user_message="Provider status unavailable.",
+                        technical_detail=repr(exc),
+                        retryable=False,
+                        cause=exc.__class__.__name__,
+                    ),
+                )
         state = ProviderStatusState.RUNNING if descriptor.available else ProviderStatusState.UNKNOWN
         return ProviderStatus(
             provider_id=descriptor.id,
@@ -58,19 +72,22 @@ class ModelManager:
     def diagnostic_snapshot(self, provider_id: str) -> DiagnosticSnapshot | None:
         provider = self.provider(provider_id)
         if isinstance(provider, DiagnosticReporter):
-            return provider.diagnostic_snapshot()
+            try:
+                return provider.diagnostic_snapshot()
+            except Exception:
+                return None
         return None
 
     def list_installed(self, provider_id: str) -> list[ModelDescriptor]:
         provider = self.provider(provider_id)
         if not isinstance(provider, ModelInventory):
-            return []
+            raise ValueError(f"Provider {provider_id} does not support model inventory.")
         return list(provider.list_installed())
 
     def list_available(self, provider_id: str) -> list[ModelDescriptor]:
         provider = self.provider(provider_id)
         if not isinstance(provider, ModelCatalog):
-            return []
+            raise ValueError(f"Provider {provider_id} does not support model catalog.")
         return list(provider.list_available())
 
     def inspect_model(self, provider_id: str, model_id: str) -> ModelDescriptor | None:

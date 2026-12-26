@@ -94,18 +94,29 @@ class OllamaModelProvider:
     def provider_status(self) -> ProviderStatus:
         try:
             models = self.list_installed()
-        except (HTTPError, URLError, OSError, json.JSONDecodeError) as exc:
-            return ProviderStatus(
-                provider_id=self.descriptor().id,
+        except HTTPError as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.DEGRADED,
+                code="ollama_error",
+                user_message="Ollama returned an HTTP error.",
+                technical_detail=_technical_detail(exc),
+                exc=exc,
+            )
+        except (URLError, OSError) as exc:
+            return self._provider_status_error(
                 state=ProviderStatusState.STOPPED,
-                message="Ollama is not reachable.",
-                error=ModelError(
-                    code="provider_unavailable",
-                    user_message="Ollama is not reachable.",
-                    technical_detail=repr(exc),
-                    retryable=True,
-                    cause=exc.__class__.__name__,
-                ),
+                code="provider_unavailable",
+                user_message="Ollama is not reachable.",
+                technical_detail=repr(exc),
+                exc=exc,
+            )
+        except ValueError as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.DEGRADED,
+                code="ollama_error",
+                user_message="Ollama returned an invalid response.",
+                technical_detail=repr(exc),
+                exc=exc,
             )
         storage_bytes = sum(model.size_bytes or 0 for model in models)
         return ProviderStatus(
@@ -116,15 +127,42 @@ class OllamaModelProvider:
             storage_bytes=storage_bytes if storage_bytes else None,
         )
 
+    def _provider_status_error(
+        self,
+        *,
+        state: ProviderStatusState,
+        code: str,
+        user_message: str,
+        technical_detail: str,
+        exc: Exception,
+    ) -> ProviderStatus:
+        return ProviderStatus(
+            provider_id=self.descriptor().id,
+            state=state,
+            message=user_message,
+            error=ModelError(
+                code=code,
+                user_message=user_message,
+                technical_detail=technical_detail,
+                retryable=True,
+                cause=exc.__class__.__name__,
+            ),
+        )
+
     def _models_from_tags_body(self, body: dict[str, Any]) -> list[ModelDescriptor]:
-        raw_models = body.get("models", [])
+        raw_models = body.get("models")
         if not isinstance(raw_models, list):
-            return []
-        return [
-            self._descriptor_from_tag(model)
-            for model in raw_models
-            if isinstance(model, dict) and isinstance(model.get("name"), str)
-        ]
+            raise ValueError("Ollama /api/tags response has no valid models list.")
+        models: list[dict[str, Any]] = []
+        for model in raw_models:
+            if (
+                not isinstance(model, dict)
+                or not isinstance(model.get("name"), str)
+                or not model["name"].strip()
+            ):
+                raise ValueError("Ollama /api/tags returned a malformed model entry.")
+            models.append(model)
+        return [self._descriptor_from_tag(model) for model in models]
 
     def inspect_model(self, model_id: str) -> ModelDescriptor:
         body = self._json_request("POST", "/api/show", {"model": model_id})
@@ -269,8 +307,8 @@ class OllamaModelProvider:
         )
         _emit(on_event, ModelEvent(ModelEventKind.OPERATION_STARTED, operation=operation))
         try:
-            self._json_request("DELETE", "/api/delete", {"model": model_id})
-        except (HTTPError, URLError, OSError, json.JSONDecodeError) as exc:
+            self._json_request("DELETE", "/api/delete", {"model": model_id}, allow_empty=True)
+        except (HTTPError, URLError, OSError, ValueError) as exc:
             return self._failed_operation(
                 model_id=model_id,
                 action="remove",
@@ -295,6 +333,8 @@ class OllamaModelProvider:
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        *,
+        allow_empty: bool = False,
     ) -> dict[str, Any]:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = Request(
@@ -306,9 +346,13 @@ class OllamaModelProvider:
         with urlopen(request, timeout=self.timeout_s) as response:
             raw = response.read().decode("utf-8")
         if not raw:
-            return {}
+            if allow_empty:
+                return {}
+            raise ValueError("Ollama returned an empty response.")
         body = json.loads(raw)
-        return body if isinstance(body, dict) else {}
+        if not isinstance(body, dict):
+            raise ValueError("Ollama returned a non-object JSON response.")
+        return body
 
     def _stream_json_request(
         self,

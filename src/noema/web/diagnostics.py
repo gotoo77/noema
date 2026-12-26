@@ -29,7 +29,10 @@ def render_diagnostics(manager: ModelManager, *, css: str) -> str:
         parts.append("<p>Aucun fournisseur configuré.</p>")
     for provider in providers:
         parts.append(f"<section><h2>{html.escape(provider.name)}</h2>")
-        snapshot = manager.diagnostic_snapshot(provider.id)
+        try:
+            snapshot = manager.diagnostic_snapshot(provider.id)
+        except Exception:
+            snapshot = None
         if snapshot is None:
             parts.append("<p>Diagnostic non disponible pour ce fournisseur.</p>")
         else:
