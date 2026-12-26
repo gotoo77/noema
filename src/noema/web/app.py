@@ -22,6 +22,7 @@ from noema.lifecycle.models import (
     ModelProgress,
     ProviderDescriptor,
     ProviderStatus,
+    ProviderStatusState,
 )
 from noema.models import CapabilityState
 from noema.providers import OllamaModelProvider
@@ -361,13 +362,27 @@ def _provider_html(
     operation_active: bool,
     csrf_token: str = "",
 ) -> str:
-    status = manager.provider_status(provider.id)
+    try:
+        status = manager.provider_status(provider.id)
+    except Exception as exc:
+        status = ProviderStatus(
+            provider_id=provider.id,
+            state=ProviderStatusState.UNKNOWN,
+            message="Provider status unavailable.",
+            error=ModelError(
+                code="provider_exception",
+                user_message="Provider status unavailable.",
+                technical_detail=repr(exc),
+                retryable=False,
+                cause=exc.__class__.__name__,
+            ),
+        )
     try:
         models = manager.list_installed(provider.id)
-        error = None
-    except Exception as exc:
+        inventory_unavailable = False
+    except Exception:
         models = []
-        error = f"{provider.name} inventory failed: {exc}"
+        inventory_unavailable = True
     parts = [
         "<section>",
         f"<h2>{html.escape(provider.name)}</h2>",
@@ -382,11 +397,11 @@ def _provider_html(
             operation_active=operation_active,
             csrf_token=csrf_token,
         ),
+        "<h3>Installed Models</h3>",
     ]
-    if error:
-        parts.append(f"<p class='error'>{html.escape(error)}</p>")
-    parts.append("<h3>Installed Models</h3>")
-    if models:
+    if inventory_unavailable:
+        parts.append("<p class='error'>Model inventory unavailable.</p>")
+    elif models:
         parts.append("<div class='models'>")
         parts.extend(
             _model_html(
@@ -558,16 +573,18 @@ def _install_panel(
     csrf_token: str = "",
 ) -> str:
     catalog_state = provider.capabilities.state("remote_catalog")
-    available_models = (
-        _available_models(manager, provider) if catalog_state is CapabilityState.SUPPORTED else []
-    )
+    available_models: list[ModelDescriptor] | None = None
+    if catalog_state is CapabilityState.SUPPORTED:
+        available_models = _available_models(manager, provider)
     form = _install_form(
         provider,
-        available_models,
+        available_models or [],
         operation_active=operation_active,
         csrf_token=csrf_token,
     )
     if catalog_state is CapabilityState.SUPPORTED:
+        if available_models is None:
+            return form + "<p class='error'>Available models unavailable.</p>"
         return form + _available_models_html(available_models)
     if catalog_state is CapabilityState.UNSUPPORTED:
         return form + (
@@ -580,11 +597,14 @@ def _install_panel(
     )
 
 
-def _available_models(manager: ModelManager, provider: ProviderDescriptor) -> list[ModelDescriptor]:
+def _available_models(
+    manager: ModelManager,
+    provider: ProviderDescriptor,
+) -> list[ModelDescriptor] | None:
     try:
         return manager.list_available(provider.id)
     except Exception:
-        return []
+        return None
 
 
 def _install_form(
