@@ -281,6 +281,33 @@ def test_non_local_server_binding_rejected_without_mutation(server_address: obje
     assert app.last_operation is None
 
 
+@pytest.mark.parametrize("path", ["/install", "/remove"])
+@pytest.mark.parametrize(
+    "transfer_encoding",
+    ["chunked", "identity", "", ["chunked", "identity"]],
+    ids=["chunked", "identity", "empty", "duplicated"],
+)
+def test_transfer_encoding_rejected_before_reading_body_without_mutation(
+    path: str, transfer_encoding: str | list[str]
+):
+    app, provider = _app()
+    body = _body(_csrf_token(app))
+    errors, responses, _ = _post(
+        app,
+        path=path,
+        body=body,
+        headers=_headers(body, **{"Transfer-Encoding": transfer_encoding}),
+        rfile=NoReadStream(),
+    )
+
+    assert len(errors) == 1
+    assert errors[0].args[0] == 400  # type: ignore[attr-defined]
+    assert responses == []
+    assert provider.installed == []
+    assert provider.removed == []
+    assert app.last_operation is None
+
+
 def test_non_local_client_rejected_without_mutation():
     app, provider = _app()
     body = _body(_csrf_token(app))

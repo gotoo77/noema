@@ -242,6 +242,9 @@ def _handler_for(
             if not self._mutation_allowed():
                 self.send_error(HTTPStatus.FORBIDDEN)
                 return
+            if self.headers.get_all("Transfer-Encoding"):
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
             length_header = self._single_header("Content-Length")
             if length_header is None or not length_header.isascii() or not length_header.isdigit():
                 self.send_error(HTTPStatus.BAD_REQUEST)
