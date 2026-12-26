@@ -121,6 +121,12 @@ Observation rules:
   `GET /props` (`default_generation_settings.n_ctx`) or `/v1/models`
   `meta.n_ctx`, never the training context `meta.n_ctx_train`. When unknown it
   stays `None`.
+  - Provider comparison: the existing Ollama provider maps `context_window`
+    from `model_info.*.context_length` in `POST /api/show`, which may describe
+    the training context. The llama.cpp provider deliberately maps the
+    effective configured context instead. The two providers may therefore
+    report different `context_window` values for the same model until the
+    Ollama mapping is aligned in a separate change.
 - `inspect_model()` verifies that `/props` `model_alias` matches the
   `/v1/models` identity (or `model_path` when `model_alias` is absent) before
   returning the inspected descriptor.
@@ -129,7 +135,9 @@ Observation rules:
 
 Limits: this first increment does not cover llama.cpp router mode, dynamic
 load/unload, model installation/removal, provider-neutral diagnostics, or
-registration in the `noema-models` web interface.
+registration in the `noema-models` web interface. No real llama.cpp server,
+GGUF model, or GPU (including Windows native RTX 5060 or WSL) has been
+qualified yet.
 
 ## Ollama diagnostic
 
