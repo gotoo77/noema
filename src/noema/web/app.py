@@ -4,12 +4,19 @@ import argparse
 import hmac
 import html
 import secrets
-from dataclasses import replace
+import socket
+import threading
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Condition, Event, Lock, Thread
+from time import monotonic
+from typing import cast
 from urllib.parse import parse_qs
 
 from noema.lifecycle.events import ModelEvent, ModelEventKind
@@ -42,6 +49,192 @@ _MAX_MUTATION_BODY_BYTES = 4096
 _FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 _EXPECTED_FORM_FIELDS = frozenset({"provider_id", "model_id"})
 
+# Web observation bounds. A request waits at most this long for all provider
+# observations; work already obtained is kept, incomplete work is reported as
+# unavailable. Active workers, pending observations and observations per
+# provider are bounded independently. The HTTP server also bounds the number
+# of concurrent request threads.
+_OBSERVATION_DEADLINE_S = 1.0
+_OBSERVATION_MAX_WORKERS = 4
+_OBSERVATION_MAX_PENDING = 4
+_OBSERVATION_MAX_PER_PROVIDER = 2
+_HTTP_MAX_CONCURRENT_REQUESTS = 8
+
+
+class _Observation:
+    __slots__ = ("call", "done", "exception", "key", "result", "started")
+
+    def __init__(self, key: tuple[str, str], call: Callable[[], object]) -> None:
+        self.key = key
+        self.call = call
+        self.done = Event()
+        self.result: object = None
+        self.exception: BaseException | None = None
+        self.started = False
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservationOutcome:
+    value: object | None = None
+    exception: BaseException | None = None
+    timed_out: bool = False
+    saturated: bool = False
+
+
+class _ObservationPool:
+    """Bounded daemon-thread pool with single-flight observations by key.
+
+    Workers are daemon threads and exit when no queued work remains. Closing
+    the pool is non-blocking: queued observations are failed immediately and
+    already running calls are left to finish in the background. Those calls
+    are not cancelled because urllib offers no cancellation mechanism here.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_workers: int = _OBSERVATION_MAX_WORKERS,
+        max_pending: int = _OBSERVATION_MAX_PENDING,
+        max_per_provider: int = _OBSERVATION_MAX_PER_PROVIDER,
+    ) -> None:
+        self.max_workers = max_workers
+        self.max_pending = max_pending
+        self.max_per_provider = max_per_provider
+        self._condition = Condition()
+        self._entries: dict[tuple[str, str], _Observation] = {}
+        self._queue: deque[_Observation] = deque()
+        self._worker_count = 0
+        self._closed = False
+
+    def submit(
+        self,
+        provider_id: str,
+        facet: str,
+        call: Callable[[], object],
+    ) -> _Observation | None:
+        key = (provider_id, facet)
+        with self._condition:
+            if self._closed:
+                return None
+            existing = self._entries.get(key)
+            if existing is not None:
+                return existing
+            provider_entries = sum(1 for pid, _ in self._entries if pid == provider_id)
+            if provider_entries >= self.max_per_provider:
+                return None
+            if len(self._entries) >= self.max_workers + self.max_pending:
+                return None
+            observation = _Observation(key, call)
+            self._entries[key] = observation
+            self._queue.append(observation)
+            self._ensure_worker_locked()
+            return observation
+
+    def _ensure_worker_locked(self) -> None:
+        if self._worker_count >= self.max_workers or not self._queue:
+            return
+        self._worker_count += 1
+        worker = threading.Thread(
+            target=self._worker,
+            name=f"noema-observe-{self._worker_count}",
+            daemon=True,
+        )
+        worker.start()
+
+    def _worker(self) -> None:
+        while True:
+            with self._condition:
+                if self._closed or not self._queue:
+                    self._worker_count -= 1
+                    return
+                observation = self._queue.popleft()
+                observation.started = True
+            try:
+                observation.result = observation.call()
+            except Exception as exc:
+                observation.exception = exc
+            finally:
+                with self._condition:
+                    if self._entries.get(observation.key) is observation:
+                        del self._entries[observation.key]
+                observation.done.set()
+
+    def close(self) -> None:
+        """Stop accepting work without waiting for in-flight observations."""
+        with self._condition:
+            self._closed = True
+            while self._queue:
+                observation = self._queue.popleft()
+                observation.exception = RuntimeError("observation pool closed")
+                if self._entries.get(observation.key) is observation:
+                    del self._entries[observation.key]
+                observation.done.set()
+
+
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Concurrent HTTP server with an explicit cap on request threads."""
+
+    daemon_threads = True
+    block_on_close = False
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        request_handler: type[BaseHTTPRequestHandler],
+    ) -> None:
+        self._request_slots = BoundedSemaphore(_HTTP_MAX_CONCURRENT_REQUESTS)
+        super().__init__(server_address, request_handler)
+
+    def process_request(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: tuple[str, int],
+    ) -> None:
+        if not self._request_slots.acquire(blocking=False):
+            if isinstance(request, socket.socket):
+                self._reject_over_capacity(request)
+            else:
+                request[1].close()
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: tuple[str, int],
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
+    def _reject_over_capacity(self, request: socket.socket) -> None:
+        body = b"Service Unavailable: too many concurrent requests\n"
+        response = (
+            b"HTTP/1.1 503 Service Unavailable\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        try:
+            # Consume the rejected request briefly so closing the socket does not
+            # reset the connection before the 503 response is read on Windows.
+            request.settimeout(0.1)
+            request.recv(4096)
+        except OSError:
+            pass
+        try:
+            request.sendall(response)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
+
 
 class ModelManagerWebApp:
     def __init__(self, manager: ModelManager) -> None:
@@ -49,15 +242,20 @@ class ModelManagerWebApp:
         self.last_operation: ModelOperation | None = None
         self._lock = Lock()
         self._csrf_token = secrets.token_urlsafe(32)
+        self._observation_pool = _ObservationPool()
 
     def index(self) -> str:
         with self._lock:
             last_operation = self.last_operation
-        return render_index(
+        return _render_index_with_pool(
             self.manager,
             last_operation=last_operation,
             csrf_token=self._csrf_token,
+            observation_pool=self._observation_pool,
         )
+
+    def _close(self) -> None:
+        self._observation_pool.close()
 
     def diagnostics(self) -> str:
         return render_diagnostics(self.manager, css=_CSS)
@@ -142,7 +340,27 @@ def render_index(
     last_operation: ModelOperation | None = None,
     csrf_token: str = "",
 ) -> str:
+    pool = _ObservationPool()
+    try:
+        return _render_index_with_pool(
+            manager,
+            last_operation=last_operation,
+            csrf_token=csrf_token,
+            observation_pool=pool,
+        )
+    finally:
+        pool.close()
+
+
+def _render_index_with_pool(
+    manager: ModelManager,
+    *,
+    last_operation: ModelOperation | None,
+    csrf_token: str,
+    observation_pool: _ObservationPool,
+) -> str:
     providers = manager.providers()
+    observations = _observe_providers(manager, providers, observation_pool)
     operation_active = last_operation is not None and _operation_is_active(last_operation)
     body = [
         "<!doctype html>",
@@ -177,10 +395,48 @@ def render_index(
                 provider,
                 operation_active=operation_active,
                 csrf_token=csrf_token,
+                status_outcome=observations[(provider.id, "status")],
+                inventory_outcome=observations[(provider.id, "inventory")],
             )
         )
     body.extend(["</main>", "</body>", "</html>"])
     return "\n".join(body)
+
+
+def _observe_providers(
+    manager: ModelManager,
+    providers: list[ProviderDescriptor],
+    pool: _ObservationPool,
+) -> dict[tuple[str, str], _ObservationOutcome]:
+    deadline = monotonic() + _OBSERVATION_DEADLINE_S
+    submitted: dict[tuple[str, str], _Observation | None] = {}
+    for provider in providers:
+        provider_id = provider.id
+        submitted[(provider_id, "status")] = pool.submit(
+            provider_id,
+            "status",
+            partial(manager.provider_status, provider_id),
+        )
+        submitted[(provider_id, "inventory")] = pool.submit(
+            provider_id,
+            "inventory",
+            partial(manager.list_installed, provider_id),
+        )
+    outcomes: dict[tuple[str, str], _ObservationOutcome] = {}
+    for key, observation in submitted.items():
+        if observation is None:
+            outcomes[key] = _ObservationOutcome(saturated=True)
+            continue
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            observation.done.wait(remaining)
+        if not observation.done.is_set():
+            outcomes[key] = _ObservationOutcome(timed_out=True)
+        elif observation.exception is not None:
+            outcomes[key] = _ObservationOutcome(exception=observation.exception)
+        else:
+            outcomes[key] = _ObservationOutcome(value=observation.result)
+    return outcomes
 
 
 def _active_operation_refresh_meta(operation_active: bool) -> list[str]:
@@ -201,9 +457,13 @@ def _providers_nav_html(providers: list[ProviderDescriptor]) -> str:
 
 def serve(app: ModelManagerWebApp, *, host: str, port: int) -> None:
     handler = _handler_for(app, allow_latest=host == "127.0.0.1")
-    server = HTTPServer((host, port), handler)
+    server = _BoundedThreadingHTTPServer((host, port), handler)
     print(f"Noema Resource Manager: http://{host}:{port}")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        app._close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -374,28 +634,15 @@ def _provider_html(
     *,
     operation_active: bool,
     csrf_token: str = "",
+    status_outcome: _ObservationOutcome | None = None,
+    inventory_outcome: _ObservationOutcome | None = None,
 ) -> str:
-    try:
-        status = manager.provider_status(provider.id)
-    except Exception as exc:
-        status = ProviderStatus(
-            provider_id=provider.id,
-            state=ProviderStatusState.UNKNOWN,
-            message="Provider status unavailable.",
-            error=ModelError(
-                code="provider_exception",
-                user_message="Provider status unavailable.",
-                technical_detail=repr(exc),
-                retryable=False,
-                cause=exc.__class__.__name__,
-            ),
-        )
-    try:
-        models = manager.list_installed(provider.id)
-        inventory_unavailable = False
-    except Exception:
-        models = []
-        inventory_unavailable = True
+    status = _observed_status(manager, provider, status_outcome)
+    models, inventory_unavailable, inventory_message = _observed_inventory(
+        manager,
+        provider,
+        inventory_outcome,
+    )
     parts = [
         f"<section id='provider-{html.escape(provider.id)}'>",
         f"<h2>{html.escape(provider.name)}</h2>",
@@ -413,7 +660,7 @@ def _provider_html(
         "<h3>Installed Models</h3>",
     ]
     if inventory_unavailable:
-        parts.append("<p class='error'>Model inventory unavailable.</p>")
+        parts.append(f"<p class='error'>{html.escape(inventory_message)}</p>")
     elif models:
         parts.append("<div class='models'>")
         parts.extend(
@@ -430,6 +677,89 @@ def _provider_html(
         parts.append("<p>No installed models reported.</p>")
     parts.append("</section>")
     return "\n".join(parts)
+
+
+def _observed_status(
+    manager: ModelManager,
+    provider: ProviderDescriptor,
+    outcome: _ObservationOutcome | None,
+) -> ProviderStatus:
+    if outcome is None:
+        try:
+            return manager.provider_status(provider.id)
+        except Exception as exc:
+            return _provider_status_unavailable(provider.id, exc)
+    if outcome.saturated:
+        return _provider_status_observation_error(
+            provider.id,
+            message="Provider observation capacity is saturated.",
+            code="observation_saturated",
+        )
+    if outcome.timed_out:
+        return _provider_status_observation_error(
+            provider.id,
+            message="Provider observation timed out.",
+            code="observation_timeout",
+        )
+    if outcome.exception is not None:
+        return _provider_status_unavailable(provider.id, outcome.exception)
+    return cast(ProviderStatus, outcome.value)
+
+
+def _provider_status_unavailable(provider_id: str, exc: BaseException) -> ProviderStatus:
+    return ProviderStatus(
+        provider_id=provider_id,
+        state=ProviderStatusState.UNKNOWN,
+        message="Provider status unavailable.",
+        error=ModelError(
+            code="provider_exception",
+            user_message="Provider status unavailable.",
+            technical_detail=repr(exc),
+            retryable=False,
+            cause=exc.__class__.__name__,
+        ),
+    )
+
+
+def _provider_status_observation_error(
+    provider_id: str,
+    *,
+    message: str,
+    code: str,
+) -> ProviderStatus:
+    return ProviderStatus(
+        provider_id=provider_id,
+        state=ProviderStatusState.UNKNOWN,
+        message=message,
+        error=ModelError(
+            code=code,
+            user_message=message,
+            retryable=True,
+        ),
+    )
+
+
+def _observed_inventory(
+    manager: ModelManager,
+    provider: ProviderDescriptor,
+    outcome: _ObservationOutcome | None,
+) -> tuple[list[ModelDescriptor], bool, str]:
+    if outcome is None:
+        try:
+            return manager.list_installed(provider.id), False, ""
+        except Exception:
+            return [], True, "Model inventory unavailable."
+    if outcome.saturated:
+        return (
+            [],
+            True,
+            "Model inventory unavailable. Observation capacity is saturated.",
+        )
+    if outcome.timed_out:
+        return [], True, "Model inventory unavailable. Observation timed out."
+    if outcome.exception is not None:
+        return [], True, "Model inventory unavailable."
+    return cast(list[ModelDescriptor], outcome.value), False, ""
 
 
 def _status_html(status: ProviderStatus) -> str:
