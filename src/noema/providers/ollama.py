@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -102,11 +103,51 @@ class OllamaModelProvider:
                 technical_detail=_technical_detail(exc),
                 exc=exc,
             )
-        except (URLError, OSError) as exc:
+        except URLError as exc:
             return self._provider_status_error(
-                state=ProviderStatusState.STOPPED,
+                state=ProviderStatusState.UNKNOWN,
                 code="provider_unavailable",
-                user_message="Ollama is not reachable.",
+                user_message=_unreachable_message(exc),
+                technical_detail=repr(exc),
+                exc=exc,
+            )
+        except TimeoutError as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.UNKNOWN,
+                code="provider_unavailable",
+                user_message="Ollama did not respond in time.",
+                technical_detail=repr(exc),
+                exc=exc,
+            )
+        except ConnectionRefusedError as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.UNKNOWN,
+                code="provider_unavailable",
+                user_message="Ollama refused the connection.",
+                technical_detail=repr(exc),
+                exc=exc,
+            )
+        except ConnectionError as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.UNKNOWN,
+                code="provider_unavailable",
+                user_message="Ollama connection was interrupted.",
+                technical_detail=repr(exc),
+                exc=exc,
+            )
+        except HTTPException as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.DEGRADED,
+                code="ollama_error",
+                user_message="Ollama returned an incomplete or invalid response.",
+                technical_detail=repr(exc),
+                exc=exc,
+            )
+        except OSError as exc:
+            return self._provider_status_error(
+                state=ProviderStatusState.UNKNOWN,
+                code="provider_unavailable",
+                user_message="Ollama connection failed.",
                 technical_detail=repr(exc),
                 exc=exc,
             )
@@ -145,7 +186,7 @@ class OllamaModelProvider:
                 user_message=user_message,
                 technical_detail=technical_detail,
                 retryable=True,
-                cause=exc.__class__.__name__,
+                cause=_exception_cause(exc),
             ),
         )
 
@@ -481,6 +522,23 @@ def _technical_detail(exc: Exception) -> str:
     if isinstance(exc, HTTPError):
         return f"HTTP {exc.code}: {exc.reason}"
     return repr(exc)
+
+
+def _unreachable_message(exc: URLError) -> str:
+    reason = exc.reason
+    if isinstance(reason, TimeoutError):
+        return "Ollama did not respond in time."
+    if isinstance(reason, ConnectionRefusedError):
+        return "Ollama refused the connection."
+    if isinstance(reason, ConnectionError):
+        return "Ollama connection was interrupted."
+    return "Ollama connection failed."
+
+
+def _exception_cause(exc: Exception) -> str:
+    if isinstance(exc, URLError) and isinstance(exc.reason, BaseException):
+        return exc.reason.__class__.__name__
+    return exc.__class__.__name__
 
 
 def _optional_str(data: object, key: str) -> str | None:

@@ -67,6 +67,26 @@ against cross-origin browser requests to the local interface; it is not general
 authentication and does not defend against a local process that can read the
 page or connect directly to the port.
 
+### Provider observation semantics
+
+- `ModelManager.list_installed()` and `ModelManager.list_available()` raise
+  `ValueError` when the provider does not implement the corresponding facet.
+  Only an empty list returned by a provider that implements the facet is a
+  valid empty observation.
+- `ModelManager.diagnostic_snapshot()` returns `None` when no usable
+  diagnostic is available: unsupported diagnostic facet, invalid diagnostic
+  configuration, or failed provider observation. `None` never means that the
+  provider is healthy or that the observed state is empty.
+- `OllamaModelProvider.provider_status()` reports `RUNNING` for a valid
+  inventory, `DEGRADED` for an HTTP error or an invalid/incomplete response,
+  `UNKNOWN` for a refused, timed-out, or interrupted connection without
+  enough evidence to conclude the provider is stopped, and `STOPPED` only when
+  the provider is established stopped.
+- A removal failure does not create a new "unconfirmed" state: `remove_model()`
+  reports transport or HTTP failures as a failed operation with the generic
+  message `Ollama could not remove model <id>.`. The web interface never
+  presents such a removal as successful.
+
 ## Ollama diagnostic
 
 `/diagnostics` shows a compact, read-only view:

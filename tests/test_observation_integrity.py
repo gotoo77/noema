@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from http.client import BadStatusLine, HTTPException, IncompleteRead, RemoteDisconnected
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -17,8 +18,9 @@ from noema.web.diagnostics import render_diagnostics
 
 
 class FakeResponse:
-    def __init__(self, body: bytes) -> None:
+    def __init__(self, body: bytes = b"", exc: Exception | None = None) -> None:
         self.body = body
+        self.exc = exc
 
     def __enter__(self) -> FakeResponse:
         return self
@@ -27,6 +29,8 @@ class FakeResponse:
         return None
 
     def read(self) -> bytes:
+        if self.exc is not None:
+            raise self.exc
         return self.body
 
 
@@ -34,6 +38,14 @@ def _respond(body: bytes) -> object:
     def fake_urlopen(request: object, timeout: float) -> FakeResponse:
         del request, timeout
         return FakeResponse(body)
+
+    return fake_urlopen
+
+
+def _read_raise(exc: Exception) -> object:
+    def fake_urlopen(request: object, timeout: float) -> FakeResponse:
+        del request, timeout
+        return FakeResponse(exc=exc)
 
     return fake_urlopen
 
@@ -201,18 +213,98 @@ def test_valid_non_empty_inventory_is_reported(monkeypatch: pytest.MonkeyPatch) 
         ),
         (
             _raise(URLError(ConnectionRefusedError("refused"))),
-            ProviderStatusState.STOPPED,
+            ProviderStatusState.UNKNOWN,
             "provider_unavailable",
-            "Ollama is not reachable.",
-            "URLError",
+            "Ollama refused the connection.",
+            "ConnectionRefusedError",
+            "ConnectionRefusedError",
+        ),
+        (
+            _raise(URLError(TimeoutError("connect timed out"))),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama did not respond in time.",
+            "TimeoutError",
+            "TimeoutError",
+        ),
+        (
+            _raise(TimeoutError("direct timeout")),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama did not respond in time.",
+            "direct timeout",
+            "TimeoutError",
+        ),
+        (
+            _read_raise(TimeoutError("The read operation timed out")),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama did not respond in time.",
+            "read operation timed out",
+            "TimeoutError",
+        ),
+        (
+            _raise(ConnectionRefusedError("refused")),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama refused the connection.",
+            "refused",
+            "ConnectionRefusedError",
+        ),
+        (
+            _raise(URLError(ConnectionResetError("wrapped reset"))),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama connection was interrupted.",
+            "ConnectionResetError",
+            "ConnectionResetError",
+        ),
+        (
+            _raise(URLError("generic failure")),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama connection failed.",
+            "generic failure",
             "URLError",
         ),
         (
-            _raise(OSError("timed out")),
-            ProviderStatusState.STOPPED,
+            _raise(ConnectionResetError("reset")),
+            ProviderStatusState.UNKNOWN,
             "provider_unavailable",
-            "Ollama is not reachable.",
-            "timed out",
+            "Ollama connection was interrupted.",
+            "reset",
+            "ConnectionResetError",
+        ),
+        (
+            _raise(RemoteDisconnected("closed")),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama connection was interrupted.",
+            "closed",
+            "RemoteDisconnected",
+        ),
+        (
+            _read_raise(IncompleteRead(b"abc", 10)),
+            ProviderStatusState.DEGRADED,
+            "ollama_error",
+            "Ollama returned an incomplete or invalid response.",
+            "IncompleteRead",
+            "IncompleteRead",
+        ),
+        (
+            _raise(BadStatusLine("bad status")),
+            ProviderStatusState.DEGRADED,
+            "ollama_error",
+            "Ollama returned an incomplete or invalid response.",
+            "BadStatusLine",
+            "BadStatusLine",
+        ),
+        (
+            _raise(OSError("network error")),
+            ProviderStatusState.UNKNOWN,
+            "provider_unavailable",
+            "Ollama connection failed.",
+            "network error",
             "OSError",
         ),
     ],
@@ -226,7 +318,17 @@ def test_valid_non_empty_inventory_is_reported(monkeypatch: pytest.MonkeyPatch) 
         "invalid-json",
         "invalid-utf8",
         "http-500",
-        "connection-refused",
+        "connection-refused-url",
+        "timeout-encapsulated",
+        "timeout-direct",
+        "read-timeout",
+        "connection-refused-direct",
+        "connection-reset-url-encapsulated",
+        "urlerror-generic-reason",
+        "connection-reset",
+        "remote-disconnected",
+        "incomplete-read",
+        "bad-status-line",
         "os-error",
     ],
 )
@@ -242,7 +344,7 @@ def test_provider_observation_errors_are_distinct_from_empty(
     monkeypatch.setattr("noema.providers.ollama.urlopen", fake_urlopen)
     provider = OllamaModelProvider()
 
-    with pytest.raises((HTTPError, URLError, OSError, ValueError)):
+    with pytest.raises((HTTPError, URLError, OSError, ValueError, HTTPException)):
         provider.list_installed()
 
     status = provider.provider_status()

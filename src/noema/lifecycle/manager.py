@@ -70,6 +70,12 @@ class ModelManager:
             raise ValueError(f"Unknown model provider: {provider_id}") from exc
 
     def diagnostic_snapshot(self, provider_id: str) -> DiagnosticSnapshot | None:
+        """Return None when no usable diagnostic is available.
+
+        This covers an unsupported diagnostic facet, an invalid diagnostic
+        configuration, or a provider observation failure. None never means
+        that the provider is healthy or that the observed state is empty.
+        """
         provider = self.provider(provider_id)
         if isinstance(provider, DiagnosticReporter):
             try:
