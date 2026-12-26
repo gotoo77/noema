@@ -151,6 +151,11 @@ a bounded daemon-thread pool:
 - maximum 4 active observations, 4 pending observations and 2 observations per
   provider; repeated requests join an identical in-flight observation instead of
   starting another call;
+- a mutation for a provider invalidates in-flight/pending observations for that
+  provider so subsequent requests use a new generation and never reuse a
+  pre-mutation observation. Invalidated calls that are already running are not
+  cancelled and remain counted against the bounds; if no capacity remains, the
+  page reports an unavailable observation;
 - saturation is explicit in the page: `Provider observation capacity is
   saturated.` and `Model inventory unavailable. Observation capacity is
   saturated.`;
@@ -158,9 +163,11 @@ a bounded daemon-thread pool:
   (`_HTTP_MAX_CONCURRENT_REQUESTS`); extra requests receive HTTP 503
   `Service Unavailable: too many concurrent requests`;
 - the deadline bounds the wait only. Residual provider calls are **not**
-  cancelled: they continue in daemon threads until the provider returns or its
-  own timeout expires (llama.cpp default 5 s, Ollama default 3600 s). Pool
-  closure is non-blocking and does not wait for them.
+  cancelled: they continue in daemon threads until the provider returns or a
+  blocking socket operation reaches the provider timeout (llama.cpp default
+  5 s, Ollama default 3600 s). These `urllib` timeouts are per blocking socket
+  operation, not an absolute total-duration guarantee. Pool closure is
+  non-blocking and does not wait for them.
 
 ### Provider observation semantics
 
@@ -342,9 +349,11 @@ environment.
 - Provider rendering is logically independent and its wait is bounded by the
   1.0 s web observation deadline (see "Web observation bounds"). Calls that are
   still running at the deadline are not cancelled and may continue in daemon
-  threads until the provider's own timeout (Ollama default 3600 s, llama.cpp
-  default 5 s). In Q01, before this change, `GET /` took about 0.10-0.21 s with
-  both providers available versus 4.16-4.20 s with llama.cpp unavailable.
+  threads until the provider returns or a blocking socket operation reaches the
+  provider timeout (Ollama default 3600 s, llama.cpp default 5 s). `urllib`
+  timeouts are not absolute total-duration guarantees. In Q01, before this
+  change, `GET /` took about 0.10-0.21 s with both providers available versus
+  4.16-4.20 s with llama.cpp unavailable.
 - Known timestamp anomaly for unsupported operations: when `ModelManager`
   rejects `install_model()` or `remove_model()` on a provider without that
   capability, the returned `FAILED` `ModelOperation` with code

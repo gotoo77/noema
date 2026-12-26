@@ -62,15 +62,15 @@ _HTTP_MAX_CONCURRENT_REQUESTS = 8
 
 
 class _Observation:
-    __slots__ = ("call", "done", "exception", "key", "result", "started")
+    __slots__ = ("call", "completed_at", "done", "exception", "key", "result")
 
-    def __init__(self, key: tuple[str, str], call: Callable[[], object]) -> None:
+    def __init__(self, key: tuple[str, str, int], call: Callable[[], object]) -> None:
         self.key = key
         self.call = call
         self.done = Event()
         self.result: object = None
         self.exception: BaseException | None = None
-        self.started = False
+        self.completed_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,10 +84,13 @@ class _ObservationOutcome:
 class _ObservationPool:
     """Bounded daemon-thread pool with single-flight observations by key.
 
-    Workers are daemon threads and exit when no queued work remains. Closing
-    the pool is non-blocking: queued observations are failed immediately and
-    already running calls are left to finish in the background. Those calls
-    are not cancelled because urllib offers no cancellation mechanism here.
+    Keys include a per-provider generation. Invalidating a provider makes
+    future submissions use a new generation while already running observations
+    remain counted against all bounds. Workers are daemon threads and exit when
+    no queued work remains. Closing the pool is non-blocking: queued
+    observations are failed immediately and already running calls are left to
+    finish in the background. Those calls are not cancelled because urllib
+    offers no cancellation mechanism here.
     """
 
     def __init__(
@@ -101,8 +104,9 @@ class _ObservationPool:
         self.max_pending = max_pending
         self.max_per_provider = max_per_provider
         self._condition = Condition()
-        self._entries: dict[tuple[str, str], _Observation] = {}
+        self._entries: dict[tuple[str, str, int], _Observation] = {}
         self._queue: deque[_Observation] = deque()
+        self._generations: dict[str, int] = {}
         self._worker_count = 0
         self._closed = False
 
@@ -112,43 +116,72 @@ class _ObservationPool:
         facet: str,
         call: Callable[[], object],
     ) -> _Observation | None:
-        key = (provider_id, facet)
         with self._condition:
             if self._closed:
                 return None
+            generation = self._generations.get(provider_id, 0)
+            key = (provider_id, facet, generation)
             existing = self._entries.get(key)
             if existing is not None:
                 return existing
-            provider_entries = sum(1 for pid, _ in self._entries if pid == provider_id)
+            provider_entries = sum(1 for entry_key in self._entries if entry_key[0] == provider_id)
             if provider_entries >= self.max_per_provider:
                 return None
-            if len(self._entries) >= self.max_workers + self.max_pending:
-                return None
             observation = _Observation(key, call)
+            if self._worker_count < self.max_workers:
+                self._entries[key] = observation
+                self._start_worker_locked(observation)
+                return observation
+            if len(self._queue) >= self.max_pending:
+                return None
             self._entries[key] = observation
             self._queue.append(observation)
-            self._ensure_worker_locked()
             return observation
 
-    def _ensure_worker_locked(self) -> None:
-        if self._worker_count >= self.max_workers or not self._queue:
-            return
+    def _start_worker_locked(self, observation: _Observation) -> None:
         self._worker_count += 1
         worker = threading.Thread(
             target=self._worker,
+            args=(observation,),
             name=f"noema-observe-{self._worker_count}",
             daemon=True,
         )
         worker.start()
 
-    def _worker(self) -> None:
+    def invalidate(self, provider_id: str) -> None:
+        """Move future submissions for a provider to a new generation."""
+        with self._condition:
+            self._generations[provider_id] = self._generations.get(provider_id, 0) + 1
+            retained: deque[_Observation] = deque()
+            while self._queue:
+                observation = self._queue.popleft()
+                if observation.key[0] == provider_id:
+                    observation.exception = RuntimeError("observation invalidated")
+                    observation.completed_at = monotonic()
+                    if self._entries.get(observation.key) is observation:
+                        del self._entries[observation.key]
+                    observation.done.set()
+                else:
+                    retained.append(observation)
+            self._queue = retained
+
+    def _worker(self, observation: _Observation | None = None) -> None:
         while True:
             with self._condition:
-                if self._closed or not self._queue:
+                if self._closed:
+                    if observation is not None:
+                        observation.exception = RuntimeError("observation pool closed")
+                        observation.completed_at = monotonic()
+                        if self._entries.get(observation.key) is observation:
+                            del self._entries[observation.key]
+                        observation.done.set()
                     self._worker_count -= 1
                     return
-                observation = self._queue.popleft()
-                observation.started = True
+                if observation is None:
+                    if not self._queue:
+                        self._worker_count -= 1
+                        return
+                    observation = self._queue.popleft()
             try:
                 observation.result = observation.call()
             except Exception as exc:
@@ -157,7 +190,9 @@ class _ObservationPool:
                 with self._condition:
                     if self._entries.get(observation.key) is observation:
                         del self._entries[observation.key]
+                observation.completed_at = monotonic()
                 observation.done.set()
+            observation = None
 
     def close(self) -> None:
         """Stop accepting work without waiting for in-flight observations."""
@@ -166,6 +201,7 @@ class _ObservationPool:
             while self._queue:
                 observation = self._queue.popleft()
                 observation.exception = RuntimeError("observation pool closed")
+                observation.completed_at = monotonic()
                 if self._entries.get(observation.key) is observation:
                     del self._entries[observation.key]
                 observation.done.set()
@@ -276,6 +312,7 @@ class ModelManagerWebApp:
             if self.last_operation is not None and _operation_is_active(self.last_operation):
                 return
             self.last_operation = _starting_operation(provider_id, model_id, action)
+        self._observation_pool.invalidate(provider_id)
         thread = Thread(
             target=self._run_operation,
             args=(provider_id, model_id, action),
@@ -308,6 +345,7 @@ class ModelManagerWebApp:
                 ended_at=datetime.now(UTC),
             )
         with self._lock:
+            self._observation_pool.invalidate(provider_id)
             self.last_operation = operation
 
     def _apply_event(
@@ -331,6 +369,7 @@ class ModelManagerWebApp:
                 ModelEventKind.OPERATION_COMPLETED,
                 ModelEventKind.OPERATION_FAILED,
             }:
+                self._observation_pool.invalidate(provider_id)
                 self.last_operation = event.operation
 
 
@@ -430,7 +469,11 @@ def _observe_providers(
         remaining = deadline - monotonic()
         if remaining > 0:
             observation.done.wait(remaining)
-        if not observation.done.is_set():
+        if (
+            not observation.done.is_set()
+            or observation.completed_at is None
+            or observation.completed_at > deadline
+        ):
             outcomes[key] = _ObservationOutcome(timed_out=True)
         elif observation.exception is not None:
             outcomes[key] = _ObservationOutcome(exception=observation.exception)

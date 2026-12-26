@@ -28,7 +28,9 @@ from noema.web.app import (
     _OBSERVATION_MAX_WORKERS,
     ModelManagerWebApp,
     _BoundedThreadingHTTPServer,
+    _Observation,
     _ObservationPool,
+    _observe_providers,
     render_index,
 )
 
@@ -372,6 +374,244 @@ def test_bounded_http_server_saturates_and_closes_without_waiting() -> None:
         server_thread.join(timeout=5)
 
     assert results == [200] * _HTTP_MAX_CONCURRENT_REQUESTS
+
+
+def test_successful_mutation_invalidates_inflight_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("noema.web.app._OBSERVATION_DEADLINE_S", 0.2)
+
+    class FreshnessProvider:
+        def __init__(self) -> None:
+            self.models = ["old"]
+            self.inventory_started = Event()
+            self.release_first_inventory = Event()
+            self._first_inventory = True
+
+        def descriptor(self) -> ProviderDescriptor:
+            return ProviderDescriptor(
+                id="fresh",
+                name="Fresh",
+                kind="test",
+                capabilities=ResourceCapabilities(
+                    {
+                        "model_inventory": CapabilityState.SUPPORTED,
+                        "model_inspection": CapabilityState.SUPPORTED,
+                        "model_installation": CapabilityState.SUPPORTED,
+                        "model_removal": CapabilityState.UNSUPPORTED,
+                        "remote_catalog": CapabilityState.UNSUPPORTED,
+                        "operation_progress": CapabilityState.SUPPORTED,
+                    }
+                ),
+            )
+
+        def provider_status(self) -> ProviderStatus:
+            return ProviderStatus(
+                provider_id="fresh",
+                state=ProviderStatusState.RUNNING,
+                message="fresh is reachable.",
+            )
+
+        def list_installed(self) -> list[ModelDescriptor]:
+            snapshot = list(self.models)
+            if self._first_inventory:
+                self._first_inventory = False
+                self.inventory_started.set()
+                self.release_first_inventory.wait(timeout=5)
+            return [
+                ModelDescriptor(
+                    id=model_id,
+                    name=model_id,
+                    provider_id="fresh",
+                    state=ModelState.INSTALLED,
+                )
+                for model_id in snapshot
+            ]
+
+        def install_model(self, model_id: str, *, on_event: object = None) -> ModelOperation:
+            del on_event
+            self.models.append(model_id)
+            return ModelOperation(
+                provider_id="fresh",
+                model_id=model_id,
+                action="install",
+                status=ModelOperationStatus.SUCCEEDED,
+            )
+
+    provider = FreshnessProvider()
+    app = ModelManagerWebApp(ModelManager([provider]))
+    first: dict[str, str] = {}
+    first_thread = Thread(target=lambda: first.setdefault("html", app.index()), daemon=True)
+    try:
+        first_thread.start()
+        assert provider.inventory_started.wait(timeout=2)
+
+        app.install("fresh", "new")
+        assert _wait_until(
+            lambda: (
+                app.last_operation is not None
+                and app.last_operation.status is ModelOperationStatus.SUCCEEDED
+            )
+        )
+
+        pool = app._observation_pool
+        old_entries = [key for key in pool._entries if key[0] == "fresh"]
+        assert old_entries
+        assert all(key[2] < pool._generations["fresh"] for key in old_entries)
+
+        second_page = app.index()
+        assert "<h4>old</h4>" not in second_page
+        assert "Model inventory unavailable. Observation capacity is saturated." in second_page
+        assert any(key[0] == "fresh" for key in pool._entries)
+    finally:
+        provider.release_first_inventory.set()
+        first_thread.join(timeout=3)
+    assert _wait_until(
+        lambda: not app._observation_pool._entries and app._observation_pool._worker_count == 0
+    )
+
+    third_page = app.index()
+    assert "<h4>old</h4>" in third_page
+    assert "<h4>new</h4>" in third_page
+    app._close()
+
+
+def test_invalidation_keeps_active_observations_counted_until_completion() -> None:
+    pool = _ObservationPool(max_workers=4, max_pending=4, max_per_provider=2)
+    release = Event()
+    started = [Event(), Event()]
+
+    def call(index: int) -> int:
+        started[index].set()
+        release.wait(timeout=5)
+        return index
+
+    first = pool.submit("provider", "status", lambda: call(0))
+    second = pool.submit("provider", "inventory", lambda: call(1))
+    assert first is not None
+    assert second is not None
+    assert all(event.wait(timeout=2) for event in started)
+
+    pool.invalidate("provider")
+
+    assert len(pool._entries) == 2
+    assert all(key[2] == 0 for key in pool._entries)
+    assert pool.submit("provider", "status", lambda: "new") is None
+
+    release.set()
+    assert first.done.wait(timeout=2)
+    assert second.done.wait(timeout=2)
+    assert _wait_until(lambda: not pool._entries and pool._worker_count == 0)
+
+    fresh = pool.submit("provider", "status", lambda: "new")
+    assert fresh is not None
+    assert fresh.done.wait(timeout=2)
+    assert fresh.result == "new"
+    pool.close()
+
+
+def test_old_worker_cannot_remove_new_generation_entry() -> None:
+    pool = _ObservationPool(max_workers=4, max_pending=4, max_per_provider=2)
+    old_release = Event()
+    new_release = Event()
+    old_started = Event()
+    new_started = Event()
+
+    def old_call() -> str:
+        old_started.set()
+        old_release.wait(timeout=5)
+        return "old"
+
+    def new_call() -> str:
+        new_started.set()
+        new_release.wait(timeout=5)
+        return "new"
+
+    old = pool.submit("provider", "status", old_call)
+    assert old is not None
+    assert old_started.wait(timeout=2)
+    pool.invalidate("provider")
+    new = pool.submit("provider", "status", new_call)
+    assert new is not None
+    assert new_started.wait(timeout=2)
+    assert old.key != new.key
+
+    old_release.set()
+    assert old.done.wait(timeout=2)
+    assert pool._entries.get(new.key) is new
+
+    new_release.set()
+    assert new.done.wait(timeout=2)
+    assert new.result == "new"
+    assert _wait_until(lambda: not pool._entries and pool._worker_count == 0)
+    pool.close()
+
+
+def test_startup_burst_keeps_pending_queue_strictly_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = _ObservationPool(max_workers=4, max_pending=4, max_per_provider=2)
+    assigned: list[_Observation] = []
+
+    def fake_start(observation: _Observation) -> None:
+        pool._worker_count += 1
+        assigned.append(observation)
+
+    monkeypatch.setattr(pool, "_start_worker_locked", fake_start)
+
+    accepted = [pool.submit(f"provider-{index}", "status", lambda: "ok") for index in range(8)]
+
+    assert all(observation is not None for observation in accepted)
+    assert len(assigned) == _OBSERVATION_MAX_WORKERS
+    assert len(pool._queue) == _OBSERVATION_MAX_PENDING
+    assert pool.submit("overflow", "status", lambda: "no") is None
+    pool.close()
+
+
+@pytest.mark.parametrize(
+    ("completed_at", "expected_timed_out"),
+    [(0.999, False), (1.0, False), (1.001, True)],
+)
+def test_completion_after_deadline_is_not_retained(
+    monkeypatch: pytest.MonkeyPatch,
+    completed_at: float,
+    expected_timed_out: bool,
+) -> None:
+    monkeypatch.setattr("noema.web.app._OBSERVATION_DEADLINE_S", 1.0)
+    times = iter([0.0, 0.5, 0.5])
+    monkeypatch.setattr("noema.web.app.monotonic", lambda: next(times))
+
+    class StaticPool:
+        def submit(
+            self,
+            provider_id: str,
+            facet: str,
+            call: object,
+        ) -> _Observation:
+            observation = _Observation((provider_id, facet, 0), call)  # type: ignore[arg-type]
+            observation.completed_at = completed_at
+            observation.result = (
+                ProviderStatus(provider_id=provider_id, state=ProviderStatusState.RUNNING)
+                if facet == "status"
+                else []
+            )
+            observation.done.set()
+            return observation
+
+    provider = BlockingProvider("p")
+    manager = ModelManager([provider])
+    outcomes = _observe_providers(
+        manager,
+        manager.providers(),
+        StaticPool(),  # type: ignore[arg-type]
+    )
+
+    assert outcomes[("p", "status")].timed_out is expected_timed_out
+    assert outcomes[("p", "inventory")].timed_out is expected_timed_out
+    if expected_timed_out:
+        assert outcomes[("p", "status")].value is None
+    else:
+        assert outcomes[("p", "status")].value is not None
 
 
 def test_concurrent_mutations_keep_single_active_operation() -> None:
