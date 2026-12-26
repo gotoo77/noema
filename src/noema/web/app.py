@@ -5,6 +5,7 @@ import hmac
 import html
 import secrets
 from dataclasses import replace
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -15,6 +16,7 @@ from noema.lifecycle.events import ModelEvent, ModelEventKind
 from noema.lifecycle.manager import ModelManager
 from noema.lifecycle.models import (
     ModelDescriptor,
+    ModelError,
     ModelOperation,
     ModelOperationStatus,
     ModelProgress,
@@ -86,10 +88,26 @@ class ModelManagerWebApp:
         def on_event(event: ModelEvent) -> None:
             self._apply_event(provider_id, model_id, action, event)
 
-        if action == "install":
-            operation = self.manager.install_model(provider_id, model_id, on_event=on_event)
-        else:
-            operation = self.manager.remove_model(provider_id, model_id, on_event=on_event)
+        try:
+            if action == "install":
+                operation = self.manager.install_model(provider_id, model_id, on_event=on_event)
+            else:
+                operation = self.manager.remove_model(provider_id, model_id, on_event=on_event)
+        except Exception as exc:
+            operation = ModelOperation(
+                provider_id=provider_id,
+                model_id=model_id,
+                action=action,
+                status=ModelOperationStatus.FAILED,
+                error=ModelError(
+                    code="provider_exception",
+                    user_message=f"Provider {provider_id} failed during model {action}.",
+                    technical_detail=repr(exc),
+                    retryable=False,
+                    cause=exc.__class__.__name__,
+                ),
+                ended_at=datetime.now(UTC),
+            )
         with self._lock:
             self.last_operation = operation
 

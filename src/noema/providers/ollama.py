@@ -28,6 +28,7 @@ from noema.models import CapabilityState, ResourceCapabilities
 OLLAMA_MODEL_NOT_FOUND_MESSAGE = (
     "Model not found in Ollama. This local provider can only install Ollama model identifiers."
 )
+OLLAMA_PULL_INCOMPLETE_MESSAGE = "Ollama did not confirm that the model pull succeeded."
 
 
 class OllamaModelProvider:
@@ -161,6 +162,7 @@ class OllamaModelProvider:
         )
         _emit(on_event, ModelEvent(ModelEventKind.OPERATION_STARTED, operation=operation))
         progress: ModelProgress | None = None
+        terminal_success = False
         try:
             if self._is_installed(model_id):
                 completed = ModelOperation(
@@ -191,14 +193,49 @@ class OllamaModelProvider:
                         retryable=False,
                         on_event=on_event,
                     )
+                if terminal_success:
+                    return self._failed_operation(
+                        model_id=model_id,
+                        action="install",
+                        started_at=started_at,
+                        exc=None,
+                        user_message=OLLAMA_PULL_INCOMPLETE_MESSAGE,
+                        technical_detail="Unexpected event after terminal success confirmation.",
+                        retryable=True,
+                        on_event=on_event,
+                    )
                 progress = _progress_from_ollama(event)
                 _emit(on_event, ModelEvent(ModelEventKind.PROGRESS_UPDATED, progress=progress))
-        except (HTTPError, URLError, OSError, json.JSONDecodeError) as exc:
+                if event.get("status") == "success":
+                    terminal_success = True
+        except (HTTPError, URLError, OSError) as exc:
             return self._failed_operation(
                 model_id=model_id,
                 action="install",
                 started_at=started_at,
                 exc=exc,
+                retryable=True,
+                on_event=on_event,
+            )
+        except ValueError as exc:
+            return self._failed_operation(
+                model_id=model_id,
+                action="install",
+                started_at=started_at,
+                exc=exc,
+                user_message=OLLAMA_PULL_INCOMPLETE_MESSAGE,
+                technical_detail=repr(exc),
+                retryable=True,
+                on_event=on_event,
+            )
+        if not terminal_success:
+            return self._failed_operation(
+                model_id=model_id,
+                action="install",
+                started_at=started_at,
+                exc=None,
+                user_message=OLLAMA_PULL_INCOMPLETE_MESSAGE,
+                technical_detail="Pull stream ended without a terminal success confirmation.",
                 retryable=True,
                 on_event=on_event,
             )
@@ -291,8 +328,9 @@ class OllamaModelProvider:
                 if not line:
                     continue
                 event = json.loads(line)
-                if isinstance(event, dict):
-                    yield event
+                if not isinstance(event, dict):
+                    raise ValueError("Ollama stream event must be a JSON object.")
+                yield event
 
     def _descriptor_from_tag(self, model: dict[str, Any]) -> ModelDescriptor:
         details = model.get("details", {})
