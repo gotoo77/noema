@@ -85,6 +85,58 @@ against cross-origin browser requests to the local interface; it is not general
 authentication and does not defend against a local process that can read the
 page or connect directly to the port.
 
+### Web multi-provider field qualification (Q01)
+
+Manual qualification outside CI on Windows native with Python 3.13.9, Ollama
+0.40.26 and llama.cpp b13368 (CUDA 13.5, RTX 5060). llama.cpp loaded the
+existing Ollama SmolLM2 360M F16 GGUF blob directly as `noema-smoke` with an
+effective context of 2048 tokens; no inference was run and no model was
+downloaded, copied, installed or removed. The weight SHA-256 was unchanged.
+
+Automated observations (HTTP responses and rendered HTML):
+
+- Scenario A (Ollama and llama.cpp available): both provider sections were
+  rendered, Ollama and llama.cpp were independently `running`, Ollama listed
+  its 8 installed models matching `/api/tags`, llama.cpp listed only
+  `noema-smoke` matching `/v1/models`, anchor navigation linked both sections,
+  Ollama kept install/remove actions, llama.cpp had no install/remove action,
+  llama.cpp displayed `Context = 2048` and `Size = 690.2 MB` without invented
+  metadata, and `/diagnostics` showed the Ollama diagnostic plus the generic
+  unavailable message for llama.cpp.
+- Scenario B (only the recipe llama.cpp server stopped): llama.cpp became
+  `unknown` with the message `llama.cpp refused the connection.`, its inventory
+  showed `Model inventory unavailable.` (not `No installed models reported.`),
+  Ollama remained `running` with its 8 models and actions, no raw technical
+  detail was rendered, and `stopped` was never displayed for llama.cpp.
+- Measured `GET /` response times:
+  - Scenario A: 0.207 s, 0.101 s, 0.115 s on the first run; 0.113 s, 0.149 s,
+    0.119 s after restarting llama.cpp.
+  - Scenario B: 4.156 s, 4.186 s, 4.195 s.
+  - `GET /diagnostics`: 0.004 s to 0.008 s.
+  - Direct calls with llama.cpp stopped: `provider_status()` 2.089 s and
+    `list_installed()` 2.031 s, explaining the sequential page delay.
+- Reference evidence kept locally: HTML/JSON files and PNG screenshots for
+  scenarios A and B in the qualification evidence directory
+  `C:\Users\gotoo77\AppData\Local\Temp\noema-p03-c02-q01\`.
+
+Human visual observations (manual review of the running page, distinct from the
+automated checks above): the reviewer confirmed the simultaneous display of
+Ollama and llama.cpp, each provider's own inventory, and that actions are
+conditioned on provider capabilities.
+
+Observed ergonomic limits (recorded, not corrected in P03-C02-C01):
+
+- provider sections are stacked vertically; with many Ollama models the
+  llama.cpp section is far below the fold;
+- the provider anchor navigation is not sticky and shows no provider status;
+- there is no active provider selection, filtering or tabs;
+- provider states are displayed as raw text without dedicated colors or badges;
+- labels mix French and English;
+- in scenario B the whole page waits about 4.2 s before rendering because
+  llama.cpp is queried synchronously before the page is sent;
+- llama.cpp has no dedicated `/diagnostics` content beyond the generic
+  unavailable message.
+
 ### Provider observation semantics
 
 - `ModelManager.list_installed()` and `ModelManager.list_available()` raise
@@ -266,8 +318,9 @@ environment.
   sequentially. One provider's exception does not hide the other providers, but
   a slow provider delays the providers rendered after it, up to its configured
   timeout (Ollama default 3600 s, llama.cpp default 5 s). This was observed with
-  controlled provider doubles; no concurrency or timeout change is part of
-  P03-C02-C01.
+  controlled provider doubles and in Q01 (about 0.10-0.21 s for `GET /` with
+  both providers available versus 4.16-4.20 s with llama.cpp unavailable); no
+  concurrency or timeout change is part of P03-C02-C01.
 - Known timestamp anomaly for unsupported operations: when `ModelManager`
   rejects `install_model()` or `remove_model()` on a provider without that
   capability, the returned `FAILED` `ModelOperation` with code
