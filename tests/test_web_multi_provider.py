@@ -4,6 +4,7 @@ import io
 import json
 import re
 import time
+from threading import Barrier
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -138,6 +139,7 @@ class StubProvider:
         inventory_error: Exception | None = None,
         events: list[str] | None = None,
         delay_s: float = 0.0,
+        barrier: Barrier | None = None,
     ) -> None:
         self._descriptor = _descriptor(
             provider_id,
@@ -153,6 +155,7 @@ class StubProvider:
         self._inventory_error = inventory_error
         self._events = events
         self._delay_s = delay_s
+        self._barrier = barrier
 
     def _record(self, value: str) -> None:
         if self._events is not None:
@@ -163,6 +166,8 @@ class StubProvider:
 
     def provider_status(self) -> ProviderStatus:
         self._record(f"{self._descriptor.id}:status:start")
+        if self._barrier is not None:
+            self._barrier.wait(timeout=2)
         if self._delay_s:
             time.sleep(self._delay_s)
         try:
@@ -183,6 +188,8 @@ class StubProvider:
 
     def list_installed(self) -> list[ModelDescriptor]:
         self._record(f"{self._descriptor.id}:list_installed:start")
+        if self._barrier is not None:
+            self._barrier.wait(timeout=2)
         if self._delay_s:
             time.sleep(self._delay_s)
         try:
@@ -448,40 +455,26 @@ def test_status_exception_is_isolated_and_hides_raw_detail() -> None:
     assert "healthy:1" in healthy_section
 
 
-def test_web_render_is_logically_independent_but_not_temporally_independent() -> None:
-    events: list[str] = []
-    delay_s = 0.1
-    slow = StubProvider(
-        "slow",
-        "Slow",
-        models=[_model("slow", "slow:1")],
-        events=events,
-        delay_s=delay_s,
+def test_web_render_observes_providers_concurrently() -> None:
+    barrier = Barrier(4)
+    first = StubProvider(
+        "first",
+        "First",
+        models=[_model("first", "first:1")],
+        barrier=barrier,
     )
-    fast = StubProvider(
-        "fast",
-        "Fast",
-        models=[_model("fast", "fast:1")],
-        events=events,
+    second = StubProvider(
+        "second",
+        "Second",
+        models=[_model("second", "second:1")],
+        barrier=barrier,
     )
 
-    started = time.monotonic()
-    page = render_index(ModelManager([slow, fast]))
-    elapsed = time.monotonic() - started
+    page = render_index(ModelManager([first, second]))
 
-    assert events == [
-        "slow:status:start",
-        "slow:status:end",
-        "slow:list_installed:start",
-        "slow:list_installed:end",
-        "fast:status:start",
-        "fast:status:end",
-        "fast:list_installed:start",
-        "fast:list_installed:end",
-    ]
-    assert elapsed >= delay_s * 2
-    assert "slow:1" in _section(page, "slow")
-    assert "fast:1" in _section(page, "fast")
+    assert "first:1" in _section(page, "first")
+    assert "second:1" in _section(page, "second")
+    assert page.index("id='provider-first'") < page.index("id='provider-second'")
 
 
 def test_slow_failing_provider_does_not_hide_next_provider() -> None:

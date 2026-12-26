@@ -132,10 +132,107 @@ Observed ergonomic limits (recorded, not corrected in P03-C02-C01):
 - there is no active provider selection, filtering or tabs;
 - provider states are displayed as raw text without dedicated colors or badges;
 - labels mix French and English;
-- in scenario B the whole page waits about 4.2 s before rendering because
-  llama.cpp is queried synchronously before the page is sent;
+- in scenario B during Q01 (before P00-C01 bounded concurrent observations)
+  the whole page waited about 4.2 s before rendering because llama.cpp was
+  queried synchronously before the page was sent;
 - llama.cpp has no dedicated `/diagnostics` content beyond the generic
   unavailable message.
+
+### Web observation bounds
+
+`GET /` launches provider status and inventory observations concurrently through
+a bounded daemon-thread pool:
+
+- global web observation deadline: **1.0 s** (`_OBSERVATION_DEADLINE_S`);
+  results already obtained before the deadline are kept, and incomplete
+  observations are rendered as `UNKNOWN` with `Provider observation timed out.`
+  and inventory `Model inventory unavailable. Observation timed out.` — never
+  `STOPPED` and never an empty inventory;
+- maximum 4 active observations, 4 pending observations and 2 observations per
+  provider; repeated requests join an identical in-flight observation instead of
+  starting another call;
+- a mutation for a provider invalidates in-flight/pending observations for that
+  provider so subsequent requests use a new generation and never reuse a
+  pre-mutation observation. Invalidated calls that are already running are not
+  cancelled and remain counted against the bounds; if no capacity remains, the
+  page reports an unavailable observation;
+- saturation is explicit in the page: `Provider observation capacity is
+  saturated.` and `Model inventory unavailable. Observation capacity is
+  saturated.`;
+- the HTTP server is concurrent with a cap of **8** concurrent request threads
+  (`_HTTP_MAX_CONCURRENT_REQUESTS`); extra requests receive HTTP 503
+  `Service Unavailable: too many concurrent requests`;
+- the deadline bounds the wait only. Residual provider calls are **not**
+  cancelled: they continue in daemon threads until the provider returns or a
+  blocking socket operation reaches the provider timeout (llama.cpp default
+  5 s, Ollama default 3600 s). These `urllib` timeouts are per blocking socket
+  operation, not an absolute total-duration guarantee. Pool closure is
+  non-blocking and does not wait for them.
+
+### Web responsiveness field qualification (P00-Q01)
+
+Manual qualification outside CI on Windows native (Python 3.13.9, Ollama
+0.40.26, llama.cpp b13368 CUDA 13.5, RTX 5060, candidate
+`b095f7eee4f054e04fee1ebc0289d41711600ec8`, base
+`aff16c1d23c380ced22c6ecc0625cab76664dac9`). Evidence is preserved locally in
+`I:\dev\_qualifications\noema\web-responsiveness-p00-q01\` (`README.md`,
+`MANIFEST.json`, `checksums.sha256`, `evidence/`).
+
+Scenario results (all PASS):
+
+- **A — nominal** (Ollama and llama.cpp available): 10 sequential `GET /`, all
+  HTTP 200. Each page showed Ollama `running` with its 8 models and llama.cpp
+  `running` with `noema-smoke`, `Context = 2048`, `Size = 690.2 MB`; anchors,
+  capability-gated actions and `/diagnostics` were present. `GET /`: min
+  0.065505 s, median 0.070748 s, mean 0.091404 s, max 0.251582 s (target mean
+  <= 0.250 s).
+- **B — llama.cpp unavailable** (only the temporary llama-server stopped): 10
+  `GET /`, all HTTP 200, max 1.045162 s (target <= 1.2 s). Every page showed
+  llama.cpp `unknown` (`Provider observation timed out.` or `llama.cpp refused
+  the connection.`), `Model inventory unavailable.`, and never `stopped`, never
+  `No installed models reported.`, with no raw technical detail; Ollama stayed
+  `running` with its 8 models. `GET /`: min 0.971272 s, median 1.010820 s,
+  mean 1.008865 s, max 1.045162 s.
+- **C — HTTP independence**: while one `GET /` was waiting (1.054910 s),
+  `GET /diagnostics` returned HTTP 200 in 0.023199 s (23.199 ms; target <=
+  0.500 s), with confirmed temporal overlap and the index request still running
+  when diagnostics completed.
+- **D — 5 concurrent refreshes** via `http.client.HTTPConnection`: all HTTP 200
+  in 1.020498-1.022196 s, with llama.cpp `unknown` / inventory unavailable and
+  Ollama `running`. Web process OS threads: 3 before, 10 during, 3 after
+  settling. The exact number of provider calls in flight is not inferred from
+  HTTP latency; single-flight and bounds are qualified by the deterministic
+  candidate tests.
+- **E — recovery**: after restarting llama-server, `/health` returned HTTP 200
+  in 1.512 s and 10 sequential `GET /` all showed Ollama `running` (8 models)
+  and llama.cpp `running` (`noema-smoke`), with no stale timeout, `unknown` or
+  `stopped` state. `GET /`: min 0.062287 s, median 0.074806 s, mean 0.077318 s,
+  max 0.108991 s.
+
+Comparison with P03-C02-Q01:
+
+- Scenario B mean fell from 4.179 s to 1.008865 s: absolute reduction
+  3.170135 s, **75.86 %** relative reduction.
+- Scenario A mean fell from 0.134 s (6 historical measures) to 0.091404 s:
+  absolute reduction 0.042596 s, 31.79 % relative reduction. Historical A
+  samples were fewer and taken under different process/cache conditions.
+
+Properties observed on the field: coexistence, independent statuses, exact
+inventories, capability-gated actions, diagnostics, A/B/C/D/E HTTP latencies,
+HTTP overlap, recovery, OS thread count and model-blob integrity.
+
+Properties qualified only by deterministic candidate tests (no instrumentation
+was added to the candidate): exact single-flight / provider-call counts, strict
+4-worker / 4-pending / 2-per-provider bounds, generation invalidation after
+mutation, inclusive `completed_at` boundary, non-blocking pool/server close and
+HTTP 503 saturation beyond 8 concurrent requests.
+
+Residual limits: calls still running at the 1.0 s deadline are not cancelled
+and continue until the provider returns or a blocking socket operation reaches
+its timeout (llama.cpp 5 s, Ollama 3600 s by default); the deadline bounds the
+wait only. Under full HTTP saturation (8 request threads) every route receives
+the same plain-text HTTP 503. Q01 was run manually on this local Windows machine
+and is not executed by CI.
 
 ### Provider observation semantics
 
@@ -311,16 +408,17 @@ environment.
   known reserve.
 - The receipt view renders with JavaScript; without it only the raw embedded
   JSON is visible.
-- The web server is synchronous and single-threaded, has no authentication,
-  and keeps operation state in memory. It is intended for local use.
-- Provider rendering is logically independent but not temporally independent.
-  For each provider, the page calls `provider_status()` then `list_installed()`
-  sequentially. One provider's exception does not hide the other providers, but
-  a slow provider delays the providers rendered after it, up to its configured
-  timeout (Ollama default 3600 s, llama.cpp default 5 s). This was observed with
-  controlled provider doubles and in Q01 (about 0.10-0.21 s for `GET /` with
-  both providers available versus 4.16-4.20 s with llama.cpp unavailable); no
-  concurrency or timeout change is part of P03-C02-C01.
+- The web server is concurrent (bounded to 8 request threads), has no
+  authentication, and keeps operation state in memory. It is intended for local
+  use.
+- Provider rendering is logically independent and its wait is bounded by the
+  1.0 s web observation deadline (see "Web observation bounds"). Calls that are
+  still running at the deadline are not cancelled and may continue in daemon
+  threads until the provider returns or a blocking socket operation reaches the
+  provider timeout (Ollama default 3600 s, llama.cpp default 5 s). `urllib`
+  timeouts are not absolute total-duration guarantees. In Q01, before this
+  change, `GET /` took about 0.10-0.21 s with both providers available versus
+  4.16-4.20 s with llama.cpp unavailable.
 - Known timestamp anomaly for unsupported operations: when `ModelManager`
   rejects `install_model()` or `remove_model()` on a provider without that
   capability, the returned `FAILED` `ModelOperation` with code
