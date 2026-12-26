@@ -73,6 +73,16 @@ Operations run in a background thread and their state is kept in memory. The
 Ollama provider must be reachable at the configured `--ollama-host` and the
 llama.cpp provider at the configured `--llamacpp-host`.
 
+The web interface uses the NOEMA Precision Control shell with four spaces:
+`Vue globale` (default provider supervision cockpit), `Modèles` (dense inventory,
+local search and model management), `Diagnostics` and `Reçus PROBE`. Provider
+selection and model filtering are local actions that do not query providers.
+A model removal asks for confirmation before submitting the existing
+`POST /remove` form. A missing metadata field is omitted, a partial model count
+is never presented as an exhaustive total, and an observation timestamp is
+shown only when the observation completed. The web observation bounds and HTTP
+concurrency cap described below are unchanged.
+
 `POST /install` and `POST /remove` only accept same-machine browser forms: the
 server must be bound to `127.0.0.1`, the client must be loopback, `Host` must
 be `127.0.0.1:<port>`, `Origin` must be `http://127.0.0.1:<port>`,

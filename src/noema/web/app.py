@@ -35,6 +35,17 @@ from noema.models import CapabilityState
 from noema.providers import LlamaCppModelProvider, OllamaModelProvider
 from noema.web.diagnostics import render_diagnostics
 from noema.web.receipt import render_latest_receipt, render_receipt
+from noema.web.shell import (
+    CSS as _CSS,
+)
+from noema.web.shell import (
+    confirm_dialog_html,
+    index_script_html,
+    monogram_html,
+    observed_at_html,
+    status_badge_html,
+    topbar_html,
+)
 
 # Threat model for POST /install and POST /remove: local-browser CSRF/origin
 # protection, not general authentication. Requests must come from a loopback
@@ -403,30 +414,61 @@ def _render_index_with_pool(
     operation_active = last_operation is not None and _operation_is_active(last_operation)
     body = [
         "<!doctype html>",
-        "<html lang='en'>",
+        "<html lang='fr'>",
         "<head>",
         "<meta charset='utf-8'>",
         "<meta name='viewport' content='width=device-width, initial-scale=1'>",
         *(_active_operation_refresh_meta(operation_active)),
-        "<title>Noema Resource Manager</title>",
+        "<title>Noema Resource Manager — NOEMA Precision Control</title>",
         "<style>",
         _CSS,
         "</style>",
+        index_script_html(),
         "</head>",
         "<body>",
-        "<main>",
-        "<header>",
-        "<p class='eyebrow'>Resources</p>",
-        "<h1>Noema Resource Manager</h1>",
-        "<nav aria-label='Resource views'><strong>Models</strong> "
-        "<a href='/diagnostics'>Diagnostic</a></nav>",
-        _providers_nav_html(providers),
+        "<a class='skip-link' href='#main'>Aller au contenu principal</a>",
+        topbar_html("global", in_index=True),
+        confirm_dialog_html(),
+        "<main class='page' id='main'>",
+        "<header class='page-head'>",
+        "<p class='eyebrow'>Resources · Noema Resource Manager</p>",
+        "<h1>NOEMA Precision Control</h1>",
+        "<p class='subtitle'>Supervision locale des providers de modèles, "
+        "diagnostics et reçus PROBE. Observations fraîches, bornées et horodatées "
+        "uniquement lorsqu'elles sont disponibles.</p>",
         "</header>",
     ]
     if last_operation is not None:
         body.append(_operation_html(last_operation))
+    body.append(
+        _global_view_html(
+            manager,
+            providers,
+            observations,
+            operation_active=operation_active,
+            csrf_token=csrf_token,
+        )
+    )
+    body.append("<section id='view-models' class='view' data-view='models' hidden>")
+    body.append("<header class='page-head'><p class='eyebrow'>NOEMA · Inventaire</p>")
+    body.append("<h1>Modèles</h1>")
+    body.append(
+        "<p class='subtitle'>Héritage A — inventaire dense, recherche locale et gestion "
+        "des modèles installés.</p></header>"
+    )
+    body.append(
+        "<div class='toolbar'>"
+        "<div class='search'>"
+        "<label for='model-search'>Rechercher un modèle ou un provider</label>"
+        "<input id='model-search' type='search' placeholder='Filtrer les modèles…' "
+        "autocomplete='off'></div>"
+        f"{_providers_nav_html(providers)}</div>"
+    )
     if not providers:
-        body.append("<section><h2>Providers</h2><p>No model provider registered.</p></section>")
+        body.append(
+            "<section class='empty-state'><h2>Providers</h2>"
+            "<p>No model provider registered.</p></section>"
+        )
     for provider in providers:
         body.append(
             _provider_html(
@@ -438,8 +480,164 @@ def _render_index_with_pool(
                 inventory_outcome=observations[(provider.id, "inventory")],
             )
         )
-    body.extend(["</main>", "</body>", "</html>"])
+    body.extend(["</section>", "</main>", "</body>", "</html>"])
     return "\n".join(body)
+
+
+def _global_view_html(
+    manager: ModelManager,
+    providers: list[ProviderDescriptor],
+    observations: dict[tuple[str, str], _ObservationOutcome],
+    *,
+    operation_active: bool,
+    csrf_token: str,
+) -> str:
+    del operation_active, csrf_token
+    rows: list[dict[str, object]] = []
+    for provider in providers:
+        status_outcome = observations[(provider.id, "status")]
+        inventory_outcome = observations[(provider.id, "inventory")]
+        status = _observed_status(manager, provider, status_outcome)
+        models, unavailable, message = _observed_inventory(manager, provider, inventory_outcome)
+        rows.append(
+            {
+                "provider": provider,
+                "status": status,
+                "status_outcome": status_outcome,
+                "models": models,
+                "unavailable": unavailable,
+                "message": message,
+            }
+        )
+    running = sum(
+        1
+        for row in rows
+        if cast(ProviderStatus, row["status"]).state == ProviderStatusState.RUNNING
+        and not cast(_ObservationOutcome, row["status_outcome"]).timed_out
+        and not cast(_ObservationOutcome, row["status_outcome"]).saturated
+    )
+    inventories_available = sum(1 for row in rows if not row["unavailable"])
+    observed_models = sum(len(cast(list[ModelDescriptor], row["models"])) for row in rows)
+    exhaustive = bool(rows) and inventories_available == len(rows)
+    saturated = any(outcome.saturated for outcome in observations.values())
+    parts: list[str] = ["<section id='view-global' class='view' data-view='global'>"]
+    if saturated:
+        parts.append(
+            "<div class='alert alert-warn' role='status'>"
+            "<strong>Capacité d'observation saturée.</strong> "
+            "Les observations incomplètes restent affichées comme indisponibles ; "
+            "aucun résultat n'est inventé et aucun état n'est transformé en "
+            "<code>stopped</code>.</div>"
+        )
+    parts.append("<div class='metric-grid' aria-label='Indicateurs observés'>")
+    parts.append(
+        f"<div class='metric'><span class='metric-label'>Providers disponibles</span>"
+        f"<span class='metric-value'>{running} / {len(providers)}</span>"
+        f"<span class='metric-note'>État <code>running</code> observé</span></div>"
+    )
+    partial_badge = "" if exhaustive else " <span class='cap unknown'>compte partiel</span>"
+    exhaustive_note = "Inventaires complets" if exhaustive else "Total exhaustif : non communiqué"
+    parts.append(
+        f"<div class='metric'><span class='metric-label'>Modèles observés{partial_badge}</span>"
+        f"<span class='metric-value'>{observed_models}</span>"
+        f"<span class='metric-note'>{exhaustive_note}</span></div>"
+    )
+    parts.append(
+        f"<div class='metric'><span class='metric-label'>Inventaires disponibles</span>"
+        f"<span class='metric-value'>{inventories_available} / {len(providers)}</span>"
+        f"<span class='metric-note'>Vide valide ≠ indisponible</span></div>"
+    )
+    parts.append(
+        "<div class='metric'><span class='metric-label'>Échéance d'observation</span>"
+        "<span class='metric-value'>1,0 s</span>"
+        "<span class='metric-note'>4 workers · 4 en attente · 2/provider · HTTP 8</span></div>"
+    )
+    parts.append("</div>")
+    parts.append(
+        "<div class='toolbar'><div class='filter-row' role='group' "
+        "aria-label='Sélection de provider'>"
+        "<button type='button' class='filter-chip' data-provider-filter='all' "
+        "aria-pressed='true'>Tous</button>"
+    )
+    for row in rows:
+        provider = cast(ProviderDescriptor, row["provider"])
+        status = cast(ProviderStatus, row["status"])
+        parts.append(
+            f"<button type='button' class='filter-chip' "
+            f"data-provider-filter='{html.escape(provider.id)}' aria-pressed='false'>"
+            f"<span class='dot dot-{status.state.value}'></span>"
+            f"{html.escape(provider.name)}</button>"
+        )
+    parts.append("</div></div>")
+    if not rows:
+        parts.append("<p class='empty-state'>No model provider registered.</p>")
+    parts.append("<div class='overview-grid'>")
+    for row in rows:
+        provider = cast(ProviderDescriptor, row["provider"])
+        status = cast(ProviderStatus, row["status"])
+        status_outcome = cast(_ObservationOutcome, row["status_outcome"])
+        models = cast(list[ModelDescriptor], row["models"])
+        unavailable = bool(row["unavailable"])
+        message = str(row["message"])
+        state = status.state.value
+        if status_outcome.saturated:
+            state = "saturated"
+        parts.append(
+            f"<article class='overview-panel' data-provider='{html.escape(provider.id)}' "
+            f"data-state='{html.escape(state)}' "
+            f"aria-labelledby='overview-{html.escape(provider.id)}'>"
+        )
+        parts.append(
+            "<div class='overview-head'><div class='provider-title'>"
+            f"{monogram_html(provider, status)}<div>"
+            f"<h2 id='overview-{html.escape(provider.id)}'>{html.escape(provider.name)}</h2>"
+            f"<p class='endpoint'>{html.escape(provider.kind)}"
+            + (f" · {html.escape(provider.location)}" if provider.location else "")
+            + "</p></div></div>"
+            f"<div class='provider-state'>{status_badge_html(status, status_outcome)}"
+            f"{observed_at_html(status, status_outcome)}</div></div>"
+        )
+        count_label = "Indisponible" if unavailable else str(len(models))
+        exhaustive_label = (
+            "Non déterminable (inventaire indisponible)"
+            if unavailable
+            else "Inventaire complet fourni par le provider"
+        )
+        storage = _format_bytes(status.storage_bytes)
+        parts.append(
+            "<div class='overview-body'><dl class='facts'>"
+            f"<dt>Statut</dt><dd><code>{html.escape(status.state.value)}</code></dd>"
+            f"<dt>Message</dt><dd>{html.escape(status.message or '—')}</dd>"
+            f"<dt>Compte observé</dt><dd>{html.escape(count_label)}</dd>"
+            f"<dt>Exhaustivité</dt><dd>{html.escape(exhaustive_label)}</dd>"
+            + (f"<dt>Stockage</dt><dd>{html.escape(storage)}</dd>" if storage else "")
+            + "</dl>"
+            + _capabilities_html(provider)
+            + "</div>"
+        )
+        parts.append("<div class='overview-inventory'><h3>Inventaire observé</h3>")
+        if unavailable:
+            parts.append(f"<p class='state-unavailable'>{html.escape(message)}</p>")
+        elif models:
+            parts.append("<ul class='overview-models'>")
+            parts.extend(f"<li>{html.escape(model.name)}</li>" for model in models)
+            parts.append("</ul>")
+        else:
+            parts.append("<p>No installed models reported.</p>")
+        parts.append("</div>")
+        parts.append(
+            f"<div class='overview-actions'><a class='btn small' href='#view-models' "
+            f"data-open-provider='{html.escape(provider.id)}'>Ouvrir dans Modèles</a></div>"
+        )
+        parts.append("</article>")
+    parts.append("</div>")
+    parts.append(
+        "<div class='statusbar'><span>Observation locale · échéance 1,0 s · "
+        "4 workers / 4 en attente / 2 par provider · serveur HTTP borné à 8 requêtes</span>"
+        "<span>NOEMA Precision Control</span></div>"
+    )
+    parts.append("</section>")
+    return "\n".join(parts)
 
 
 def _observe_providers(
@@ -688,10 +886,17 @@ def _provider_html(
     )
     parts = [
         f"<section id='provider-{html.escape(provider.id)}'>",
+        "<div class='provider-head'>",
+        monogram_html(provider, status),
+        "<div class='provider-title'><div>",
         f"<h2>{html.escape(provider.name)}</h2>",
-        f"<p>{html.escape(provider.kind)}"
+        f"<p class='provider-meta'>{html.escape(provider.kind)}"
         + (f" · {html.escape(provider.location)}" if provider.location else "")
         + "</p>",
+        "</div></div>",
+        f"<div class='provider-state'>{status_badge_html(status, status_outcome)}"
+        f"{observed_at_html(status, status_outcome)}</div>",
+        "</div>",
         _status_html(status),
         _capabilities_html(provider),
         _install_panel(
@@ -834,7 +1039,7 @@ def _model_html(
         _fact("Size", _format_bytes(model.size_bytes)),
     ]
     parts = [
-        "<article>",
+        "<article class='model-card'>",
         f"<h4>{html.escape(model.name)}</h4>",
         "<dl>",
         "".join(fact for fact in facts if fact),
@@ -1054,7 +1259,8 @@ def _capabilities_html(provider: ProviderDescriptor) -> str:
     if not provider.capabilities.states:
         return ""
     items = [
-        f"<li><span>{html.escape(name)}</span><strong>{html.escape(state.value)}</strong></li>"
+        f"<li class='cap {html.escape(state.value)}'><span>{html.escape(name)}</span>"
+        f"<strong>{html.escape(state.value)}</strong></li>"
         for name, state in sorted(provider.capabilities.states.items())
     ]
     return "<ul class='caps'>" + "".join(items) + "</ul>"
@@ -1084,72 +1290,6 @@ def _single_form_value(values: list[str] | None) -> str | None:
         return None
     value = values[0].strip()
     return value or None
-
-
-_CSS = """
-:root { color-scheme: light dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
-body { margin: 0; background: #111; color: #eee; }
-main { max-width: 980px; margin: 0 auto; padding: 32px 20px; }
-header { margin-bottom: 24px; }
-h1, h2, h3, h4 { margin: 0 0 12px; }
-.eyebrow { margin: 0 0 4px; color: #aaa; }
-nav { display: flex; gap: 8px; margin-top: 12px; }
-nav a { color: inherit; }
-nav strong { border-bottom: 2px solid #eee; padding-bottom: 4px; }
-section { border-top: 1px solid #333; padding: 24px 0; }
-.models { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-article, aside { border: 1px solid #333; border-radius: 8px; padding: 16px; background: #181818; }
-aside {
-  margin-bottom: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
-}
-aside.ok { border-color: #2f7d46; }
-aside.error { border-color: #9b3535; }
-aside.pending { border-color: #8a7430; }
-aside p { margin: 0; }
-.operation-main { display: flex; flex-direction: column; gap: 4px; }
-.operation-main code { color: #ddd; }
-.operation-status { font-weight: 700; }
-.error { color: #ff9a9a; }
-.hint { color: #aaa; margin-top: -8px; }
-.catalog h3 { margin-top: 16px; }
-.catalog ul { display: grid; gap: 8px; padding: 0; list-style: none; }
-.catalog li { display: flex; flex-direction: column; gap: 2px; }
-.catalog code { color: #aaa; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
-dt { color: #aaa; }
-dd { margin: 0; }
-.caps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
-.caps li {
-  border: 1px solid #333;
-  border-radius: 999px;
-  padding: 4px 10px;
-  display: flex;
-  gap: 8px;
-}
-form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
-.install { margin: 18px 0; }
-label { display: block; color: #aaa; }
-input {
-  min-width: 240px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid #444;
-  background: #111;
-  color: #eee;
-}
-button {
-  padding: 8px 12px;
-  border-radius: 6px;
-  border: 1px solid #555;
-  background: #eee;
-  color: #111;
-  cursor: pointer;
-}
-"""
 
 
 if __name__ == "__main__":

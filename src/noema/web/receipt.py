@@ -14,6 +14,8 @@ def render_receipt(
     message: str = "",
     notice: str = "",
 ) -> str:
+    from noema.web.shell import topbar_html
+
     script = Path(__file__).with_name("receipt.js").read_text(encoding="utf-8")
     latest = ""
     if allow_latest:
@@ -32,41 +34,30 @@ def render_receipt(
 <title>NOEMA - Reçu d'exécution</title>
 <style>
 {css}
-[hidden] {{ display: none !important; }}
-.receipt-grid {{
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
-}}
-.receipt-grid span {{ display: block; color: #aaa; }}
-.receipt-grid strong {{ font-size: 1.4rem; }}
 pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
-summary {{ cursor: pointer; }}
 .receipt-picker {{ max-width: 100%; box-sizing: border-box; min-width: 0; }}
-.receipt-open {{
-  display: inline-block; padding: 8px 12px; border-radius: 6px;
-  background: #eee; color: #111; text-decoration: none;
-}}
 </style>
 </head>
-<body><main>
-<header>
-<h1>NOEMA</h1>
-<nav aria-label="Vues">
-<a href="/">Modèles</a>
-<a href="/diagnostics">Diagnostic</a>
-<strong>Reçu d'exécution</strong>
-</nav>
+<body>
+<a class="skip-link" href="#main">Aller au contenu principal</a>
+{topbar_html("receipt", in_index=False)}
+<main class="page" id="main">
+<header class="page-head">
+<p class="eyebrow">NOEMA · Traçabilité</p>
+<h1>Reçu d'exécution</h1>
+<p class="subtitle">
+Consultation locale d'un reçu PROBE. Aucun envoi externe ni nouvelle sauvegarde.
+</p>
 </header>
-<section>
+<section class="overview-panel">
 {latest}
 {initial_notice}
 <label for="receipt-file">{picker_label}</label>
 <input id="receipt-file" class="receipt-picker" type="file" accept=".json,application/json">
-<p>Lecture locale. Aucun envoi externe ni nouvelle sauvegarde.</p>
+<p class="hint">Lecture locale. Aucun envoi externe ni nouvelle sauvegarde.</p>
 <p id="receipt-error" class="error" role="alert">{initial_message}</p>
 </section>
-<section id="receipt-result" hidden aria-live="polite">
+<section id="receipt-result" hidden class="overview-panel" aria-live="polite">
 <h2 id="receipt-model"></h2>
 <p id="receipt-status"></p>
 <p id="receipt-ended"></p>
@@ -77,7 +68,7 @@ summary {{ cursor: pointer; }}
 <article><span>Durée côté client</span><strong id="receipt-client"></strong></article>
 <article><span>Durée de génération</span><strong id="receipt-generation"></strong></article>
 </div>
-<h3 style="margin-top:24px">Observé après la requête</h3>
+<h3>Observé après la requête</h3>
 <p id="receipt-after_status"></p>
 <dl id="receipt-memory" hidden>
 <dt>Mémoire du modèle</dt><dd id="receipt-size"></dd>
