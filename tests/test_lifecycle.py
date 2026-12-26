@@ -560,7 +560,8 @@ def test_web_install_form_explains_missing_remote_catalog() -> None:
 
     assert "Install model" in html
     assert "Remote catalog unavailable for this provider." in html
-    assert "Enter an Ollama model identifier manually." in html
+    assert "Enter a model identifier manually." in html
+    assert "Enter an Ollama model identifier manually." not in html
     assert "Search model..." not in html
 
 

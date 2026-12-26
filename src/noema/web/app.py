@@ -25,7 +25,7 @@ from noema.lifecycle.models import (
     ProviderStatusState,
 )
 from noema.models import CapabilityState
-from noema.providers import OllamaModelProvider
+from noema.providers import LlamaCppModelProvider, OllamaModelProvider
 from noema.web.diagnostics import render_diagnostics
 from noema.web.receipt import render_latest_receipt, render_receipt
 
@@ -163,6 +163,7 @@ def render_index(
         "<h1>Noema Resource Manager</h1>",
         "<nav aria-label='Resource views'><strong>Models</strong> "
         "<a href='/diagnostics'>Diagnostic</a></nav>",
+        _providers_nav_html(providers),
         "</header>",
     ]
     if last_operation is not None:
@@ -188,6 +189,16 @@ def _active_operation_refresh_meta(operation_active: bool) -> list[str]:
     return ["<meta http-equiv='refresh' content='1'>"]
 
 
+def _providers_nav_html(providers: list[ProviderDescriptor]) -> str:
+    if not providers:
+        return ""
+    links = " ".join(
+        f"<a href='#provider-{html.escape(provider.id)}'>{html.escape(provider.name)}</a>"
+        for provider in providers
+    )
+    return f"<nav aria-label='Providers'>{links}</nav>"
+
+
 def serve(app: ModelManagerWebApp, *, host: str, port: int) -> None:
     handler = _handler_for(app, allow_latest=host == "127.0.0.1")
     server = HTTPServer((host, port), handler)
@@ -200,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--ollama-host", default="http://127.0.0.1:11434")
+    parser.add_argument("--llamacpp-host", default="http://127.0.0.1:9931")
     parser.add_argument("--diagnostic-history", type=Path, help="Selected historical JSON")
     parser.add_argument("--diagnostic-log", type=Path, help="Selected UTF-8 startup excerpt")
     args = parser.parse_args(argv)
@@ -207,14 +219,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.diagnostic_history is not None and args.host != "127.0.0.1":
         parser.error("Historical diagnostics require --host 127.0.0.1")
     try:
-        provider = OllamaModelProvider(
+        ollama_provider = OllamaModelProvider(
             host=args.ollama_host,
             diagnostic_history=args.diagnostic_history,
             diagnostic_log=args.diagnostic_log,
         )
     except (OSError, ValueError) as exc:
         parser.error(f"Invalid diagnostic history: {exc}")
-    manager = ModelManager([provider])
+    llamacpp_provider = LlamaCppModelProvider(host=args.llamacpp_host)
+    manager = ModelManager([ollama_provider, llamacpp_provider])
     serve(ModelManagerWebApp(manager), host=args.host, port=args.port)
     return 0
 
@@ -384,7 +397,7 @@ def _provider_html(
         models = []
         inventory_unavailable = True
     parts = [
-        "<section>",
+        f"<section id='provider-{html.escape(provider.id)}'>",
         f"<h2>{html.escape(provider.name)}</h2>",
         f"<p>{html.escape(provider.kind)}"
         + (f" · {html.escape(provider.location)}" if provider.location else "")
@@ -447,22 +460,26 @@ def _model_html(
         _fact("Context", str(model.context_window) if model.context_window else None),
         _fact("Size", _format_bytes(model.size_bytes)),
     ]
-    return "\n".join(
-        [
-            "<article>",
-            f"<h4>{html.escape(model.name)}</h4>",
-            "<dl>",
-            "".join(fact for fact in facts if fact),
-            "</dl>",
-            "<form method='post' action='/remove'>",
-            f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
-            f"<input type='hidden' name='model_id' value='{html.escape(model.id)}'>",
-            f"<input type='hidden' name='csrf_token' value='{html.escape(csrf_token)}'>",
-            f"<button type='submit'{_disabled_attr(operation_active)}>Uninstall</button>",
-            "</form>",
-            "</article>",
-        ]
-    )
+    parts = [
+        "<article>",
+        f"<h4>{html.escape(model.name)}</h4>",
+        "<dl>",
+        "".join(fact for fact in facts if fact),
+        "</dl>",
+    ]
+    if provider.capabilities.state("model_removal") is CapabilityState.SUPPORTED:
+        parts.extend(
+            [
+                "<form method='post' action='/remove'>",
+                f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
+                f"<input type='hidden' name='model_id' value='{html.escape(model.id)}'>",
+                f"<input type='hidden' name='csrf_token' value='{html.escape(csrf_token)}'>",
+                f"<button type='submit'{_disabled_attr(operation_active)}>Uninstall</button>",
+                "</form>",
+            ]
+        )
+    parts.append("</article>")
+    return "\n".join(parts)
 
 
 def _starting_operation(provider_id: str, model_id: str, action: str) -> ModelOperation:
@@ -572,6 +589,11 @@ def _install_panel(
     operation_active: bool,
     csrf_token: str = "",
 ) -> str:
+    installation_state = provider.capabilities.state("model_installation")
+    if installation_state is not CapabilityState.SUPPORTED:
+        if installation_state is CapabilityState.UNSUPPORTED:
+            return "<p class='hint'>Model installation is not supported by this provider.</p>"
+        return "<p class='hint'>Model installation availability is unknown for this provider.</p>"
     catalog_state = provider.capabilities.state("remote_catalog")
     available_models: list[ModelDescriptor] | None = None
     if catalog_state is CapabilityState.SUPPORTED:
@@ -589,7 +611,7 @@ def _install_panel(
     if catalog_state is CapabilityState.UNSUPPORTED:
         return form + (
             "<p class='hint'>Remote catalog unavailable for this provider. "
-            "Enter an Ollama model identifier manually.</p>"
+            "Enter a model identifier manually.</p>"
         )
     return form + (
         "<p class='hint'>Remote catalog availability is unknown for this provider. "
@@ -642,7 +664,7 @@ def _disabled_attr(disabled: bool) -> str:
 
 
 def _install_placeholder(available_models: list[ModelDescriptor]) -> str:
-    return "Search model..." if available_models else "qwen3:4b"
+    return "Search model..." if available_models else "model-id"
 
 
 def _available_models_html(available_models: list[ModelDescriptor]) -> str:

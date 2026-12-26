@@ -94,7 +94,9 @@ class _CatalogFailureProvider(_InventoryProvider):
             id=descriptor.id,
             name=descriptor.name,
             kind=descriptor.kind,
-            capabilities=descriptor.capabilities.from_names(supported=("remote_catalog",)),
+            capabilities=descriptor.capabilities.from_names(
+                supported=("model_installation", "remote_catalog")
+            ),
         )
 
     def list_available(self) -> list[ModelDescriptor]:
