@@ -55,6 +55,18 @@ models Ollama currently reports. It provides:
 Operations run in a background thread and their state is kept in memory. The
 Ollama provider must be reachable at the configured `--ollama-host`.
 
+`POST /install` and `POST /remove` only accept same-machine browser forms: the
+server must be bound to `127.0.0.1`, the client must be loopback, `Host` must
+be `127.0.0.1:<port>`, `Origin` must be `http://127.0.0.1:<port>`,
+`Sec-Fetch-Site` must be `same-origin`, and the form must contain the
+per-process CSRF token rendered in the page. Requests with missing, duplicated
+or contradictory headers (including any `Transfer-Encoding` header), an absent
+or invalid token, a non-form content type, or a body larger than 4 KiB are
+rejected before any mutation. This protects
+against cross-origin browser requests to the local interface; it is not general
+authentication and does not defend against a local process that can read the
+page or connect directly to the port.
+
 ## Ollama diagnostic
 
 `/diagnostics` shows a compact, read-only view:

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import html
+import secrets
 from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -24,20 +26,41 @@ from noema.providers import OllamaModelProvider
 from noema.web.diagnostics import render_diagnostics
 from noema.web.receipt import render_latest_receipt, render_receipt
 
+# Threat model for POST /install and POST /remove: local-browser CSRF/origin
+# protection, not general authentication. Requests must come from a loopback
+# client to a 127.0.0.1 server, carry the exact Host/Origin, be same-origin
+# according to Sec-Fetch-Site, and include the per-process CSRF token rendered
+# in the forms. Headers missing, duplicated or contradictory are rejected.
+# Local processes able to read the page or talk to the loopback port are not
+# authenticated by this mechanism.
+# Local mutation forms contain only provider_id, model_id and a CSRF token.
+# 4 KiB bounds memory before reading while leaving ample room for long Ollama tags.
+_MAX_MUTATION_BODY_BYTES = 4096
+_FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
+_EXPECTED_FORM_FIELDS = frozenset({"provider_id", "model_id"})
+
 
 class ModelManagerWebApp:
     def __init__(self, manager: ModelManager) -> None:
         self.manager = manager
         self.last_operation: ModelOperation | None = None
         self._lock = Lock()
+        self._csrf_token = secrets.token_urlsafe(32)
 
     def index(self) -> str:
         with self._lock:
             last_operation = self.last_operation
-        return render_index(self.manager, last_operation=last_operation)
+        return render_index(
+            self.manager,
+            last_operation=last_operation,
+            csrf_token=self._csrf_token,
+        )
 
     def diagnostics(self) -> str:
         return render_diagnostics(self.manager, css=_CSS)
+
+    def csrf_token_matches(self, value: str) -> bool:
+        return hmac.compare_digest(value.encode("utf-8"), self._csrf_token.encode("utf-8"))
 
     def install(self, provider_id: str, model_id: str) -> None:
         if model_id.strip():
@@ -98,6 +121,7 @@ def render_index(
     manager: ModelManager,
     *,
     last_operation: ModelOperation | None = None,
+    csrf_token: str = "",
 ) -> str:
     providers = manager.providers()
     operation_active = last_operation is not None and _operation_is_active(last_operation)
@@ -127,7 +151,14 @@ def render_index(
     if not providers:
         body.append("<section><h2>Providers</h2><p>No model provider registered.</p></section>")
     for provider in providers:
-        body.append(_provider_html(manager, provider, operation_active=operation_active))
+        body.append(
+            _provider_html(
+                manager,
+                provider,
+                operation_active=operation_active,
+                csrf_token=csrf_token,
+            )
+        )
     body.extend(["</main>", "</body>", "</html>"])
     return "\n".join(body)
 
@@ -205,20 +236,89 @@ def _handler_for(
             )
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            data = parse_qs(self.rfile.read(length).decode("utf-8"))
-            provider_id = _form_value(data, "provider_id")
-            model_id = _form_value(data, "model_id")
-            if self.path == "/install":
-                app.install(provider_id, model_id)
-            elif self.path == "/remove":
-                app.remove(provider_id, model_id)
-            else:
+            if self.path not in ("/install", "/remove"):
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
+            if not self._mutation_allowed():
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            if self.headers.get_all("Transfer-Encoding"):
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            length_header = self._single_header("Content-Length")
+            if length_header is None or not length_header.isascii() or not length_header.isdigit():
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            content_length = int(length_header)
+            if content_length > _MAX_MUTATION_BODY_BYTES:
+                self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return
+            content_type = self._single_header("Content-Type")
+            if (
+                content_type is None
+                or content_type.split(";", 1)[0].strip().lower() != _FORM_CONTENT_TYPE
+            ):
+                self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                return
+            raw = self.rfile.read(content_length)
+            if len(raw) != content_length:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                data = parse_qs(
+                    raw.decode("utf-8"),
+                    keep_blank_values=True,
+                    strict_parsing=True,
+                )
+            except (UnicodeDecodeError, ValueError):
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            token_values = data.pop("csrf_token", None)
+            if (
+                token_values is None
+                or len(token_values) != 1
+                or not app.csrf_token_matches(token_values[0])
+            ):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            if set(data) != _EXPECTED_FORM_FIELDS:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            provider_id = _single_form_value(data.get("provider_id"))
+            model_id = _single_form_value(data.get("model_id"))
+            if provider_id is None or model_id is None:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            if self.path == "/install":
+                app.install(provider_id, model_id)
+            else:
+                app.remove(provider_id, model_id)
             self.send_response(HTTPStatus.SEE_OTHER)
             self.send_header("Location", "/")
             self.end_headers()
+
+        def _single_header(self, name: str) -> str | None:
+            values = self.headers.get_all(name)
+            if values is None or len(values) != 1:
+                return None
+            return values[0]
+
+        def _mutation_allowed(self) -> bool:
+            address = self.server.server_address
+            if not isinstance(address, tuple) or len(address) != 2:
+                return False
+            host, port = address
+            if host != "127.0.0.1" or type(port) is not int or not 1 <= port <= 65535:
+                return False
+            client = self.client_address
+            if not isinstance(client, tuple) or not client or client[0] != "127.0.0.1":
+                return False
+            expected_host = f"127.0.0.1:{port}"
+            return (
+                self._single_header("Host") == expected_host
+                and self._single_header("Origin") == f"http://{expected_host}"
+                and self._single_header("Sec-Fetch-Site") == "same-origin"
+            )
 
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -241,6 +341,7 @@ def _provider_html(
     provider: ProviderDescriptor,
     *,
     operation_active: bool,
+    csrf_token: str = "",
 ) -> str:
     status = manager.provider_status(provider.id)
     try:
@@ -257,7 +358,12 @@ def _provider_html(
         + "</p>",
         _status_html(status),
         _capabilities_html(provider),
-        _install_panel(manager, provider, operation_active=operation_active),
+        _install_panel(
+            manager,
+            provider,
+            operation_active=operation_active,
+            csrf_token=csrf_token,
+        ),
     ]
     if error:
         parts.append(f"<p class='error'>{html.escape(error)}</p>")
@@ -265,7 +371,13 @@ def _provider_html(
     if models:
         parts.append("<div class='models'>")
         parts.extend(
-            _model_html(provider, model, operation_active=operation_active) for model in models
+            _model_html(
+                provider,
+                model,
+                operation_active=operation_active,
+                csrf_token=csrf_token,
+            )
+            for model in models
         )
         parts.append("</div>")
     else:
@@ -292,6 +404,7 @@ def _model_html(
     model: ModelDescriptor,
     *,
     operation_active: bool,
+    csrf_token: str = "",
 ) -> str:
     facts = [
         _fact("State", model.state.value),
@@ -311,6 +424,7 @@ def _model_html(
             "<form method='post' action='/remove'>",
             f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
             f"<input type='hidden' name='model_id' value='{html.escape(model.id)}'>",
+            f"<input type='hidden' name='csrf_token' value='{html.escape(csrf_token)}'>",
             f"<button type='submit'{_disabled_attr(operation_active)}>Uninstall</button>",
             "</form>",
             "</article>",
@@ -423,12 +537,18 @@ def _install_panel(
     provider: ProviderDescriptor,
     *,
     operation_active: bool,
+    csrf_token: str = "",
 ) -> str:
     catalog_state = provider.capabilities.state("remote_catalog")
     available_models = (
         _available_models(manager, provider) if catalog_state is CapabilityState.SUPPORTED else []
     )
-    form = _install_form(provider, available_models, operation_active=operation_active)
+    form = _install_form(
+        provider,
+        available_models,
+        operation_active=operation_active,
+        csrf_token=csrf_token,
+    )
     if catalog_state is CapabilityState.SUPPORTED:
         return form + _available_models_html(available_models)
     if catalog_state is CapabilityState.UNSUPPORTED:
@@ -454,6 +574,7 @@ def _install_form(
     available_models: list[ModelDescriptor],
     *,
     operation_active: bool,
+    csrf_token: str = "",
 ) -> str:
     list_attribute = (
         f" list='available-models-{html.escape(provider.id)}'" if available_models else ""
@@ -461,6 +582,7 @@ def _install_form(
     parts = [
         "<form method='post' action='/install' class='install'>",
         f"<input type='hidden' name='provider_id' value='{html.escape(provider.id)}'>",
+        f"<input type='hidden' name='csrf_token' value='{html.escape(csrf_token)}'>",
         "<label>Install model</label>",
         f"<input name='model_id'{list_attribute} "
         f"placeholder='{html.escape(_install_placeholder(available_models))}' autocomplete='off'>",
@@ -524,9 +646,11 @@ def _format_bytes(value: int | None) -> str | None:
     return f"{size:.1f} {unit}"
 
 
-def _form_value(data: dict[str, list[str]], key: str) -> str:
-    values = data.get(key, [""])
-    return values[0] if values else ""
+def _single_form_value(values: list[str] | None) -> str | None:
+    if values is None or len(values) != 1:
+        return None
+    value = values[0].strip()
+    return value or None
 
 
 _CSS = """
